@@ -24,13 +24,13 @@ A small database manager for [QB64](https://qb64.com), loosely modelled on SQL a
 
 ```basic
 result = createDatabase("shop", "")
-result = createTable("Customers", "id primary:autoincrement:int, name text(30), city text, credit float")
+result = createTable("Customers", "id primary:autoincrement:int,name text(30),city text,credit float")
 
-result = insertInto("Customers", "name, city", "'Ann','Berlin';'Bob','Paris'")
+result = insertInto("Customers", "name,city", "'Ann','Berlin';'Bob','Paris'")
 result = insertInto("Customers", "", "'Cid','Rome',10.5")          ' all non-autoincrement columns, in order
 
 result = update("Customers", "city='Frankfurt'", "name='Ann'")
-result = deleteFrom("Customers", "credit<5, city<>'Rome'")         ' comma = AND
+result = deleteFrom("Customers", "credit<5,city<>'Rome'")         ' comma = AND
 
 result = pack                                                       ' purge deleted rows
 result = commit
@@ -58,7 +58,7 @@ Every function returns `-1` on success and `0` on failure. When `QBSQL_verbose` 
 
 | Function | Description |
 |---|---|
-| `createTable(table$, definition$)` | Defines columns as `name type`, separated by commas. |
+| `createTable(table$, definition$)` | Defines columns as `name type`, separated by commas with no spaces. |
 | `dropTable(table$)` | Marks the table and all its rows as deleted. |
 | `truncateTable(table$)` | Marks all rows as deleted and resets autoincrement counters. |
 | `tableExists(table$, index$)` | Returns whether an active table exists, and its internal ID in `index$`. |
@@ -83,12 +83,13 @@ Every function returns `-1` on success and `0` on failure. When `QBSQL_verbose` 
 
 | Function | Example |
 |---|---|
-| `insertInto(table$, columns$, values$)` | `insertInto("T", "a, b", "'x','y';'z','w'")` |
-| `update(table$, set$, where$)` | `update("T", "a='new', b=2", "id=1")` |
+| `insertInto(table$, columns$, values$)` | `insertInto("T", "a,b", "'x','y';'z','w'")` |
+| `update(table$, set$, where$)` | `update("T", "a='new',b=2", "id=1")` |
 | `deleteFrom(table$, where$)` | `deleteFrom("T", "a='x'")` |
 
 Value syntax:
 
+- Items are separated by `,` with **no space after the comma**. The parser doesn't trim, so `a, b` looks for a column named ` b`.
 - Values are separated by `,`. In `insertInto`, records are separated by `;`.
 - Single quotes around a value are optional and are removed.
 - Write a comma inside a value as `\,`.
@@ -143,6 +144,7 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 - **`WHERE` is limited.** No `OR`, parentheses, `>=`, `<=` or `LIKE`. Too many conditions can exceed the array size, which is set to the column count.
 - **Ghost rows after `pack`.** Later `UPDATE` or `DELETE` commands can match purged row IDs and write those sections back.
 - **Reserved column name.** A column called `state` clashes with the row's deleted flag.
+- **Spaces after commas break parsing** in column lists, `SET`, `WHERE` and `createTable`.
 - **`deleteFrom` doesn't decrease `recordcount`.**
 - **`update` skips type conversion.**
 - **Failed commands leave partial changes.** A failed `createTable` or `insertInto` doesn't undo what it already wrote.
