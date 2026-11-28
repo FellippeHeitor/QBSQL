@@ -704,29 +704,48 @@ END FUNCTION
 
 FUNCTION pack%%
     SHARED IniCurrentFile$, IniCODE
-    SHARED IniLastSection$, IniLastKey$
 
     IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
         EXIT FUNCTION
     END IF
 
-    'Read a key from [database] to set pointer to top of file
-    check$ = ReadSetting("", "database", "name")
+    DIM sectionCount AS LONG, deletedCount AS LONG, i AS LONG
+    REDIM toDelete$(1 TO 100)
 
+    'Pass 1: find every section marked state=deleted.
+    'Sections are only collected here; deleting them while
+    'iterating would shift the iterator's position.
+    IniResetIteration
     DO
-        check$ = ReadSetting$("", "", "")
-        IF IniCODE THEN EXIT DO
-        IF IniLastKey$ = "state" THEN
-            check$ = ReadSetting$("", IniLastSection$, "state")
-            IF check$ = "deleted" THEN
-                IniDeleteSection "", IniLastSection$
-            END IF
+        thisSection$ = IniNextSection$("")
+        IF IniCODE = 24 OR IniIsError%% THEN EXIT DO
+        sectionCount = sectionCount + 1
+
+        IF ReadSetting("", thisSection$, "state") = "deleted" THEN
+            deletedCount = deletedCount + 1
+            IF deletedCount > UBOUND(toDelete$) THEN REDIM _PRESERVE toDelete$(1 TO UBOUND(toDelete$) * 2)
+            toDelete$(deletedCount) = thisSection$
         END IF
     LOOP
+    IniResetIteration
+
+    IF IniCODE <> 24 THEN
+        IF QBSQL_verbose THEN PRINT "Error reading database: "; IniINFO$
+        EXIT FUNCTION
+    END IF
+
+    'Pass 2: remove them
+    FOR i = 1 TO deletedCount
+        IniDeleteSection "", toDelete$(i)
+        IF IniIsError%% THEN
+            IF QBSQL_verbose THEN PRINT "Error deleting section "; toDelete$(i); ": "; IniINFO$
+            EXIT FUNCTION
+        END IF
+    NEXT
 
     pack%% = -1
-    IF QBSQL_verbose THEN PRINT "Database successfully purged."
+    IF QBSQL_verbose THEN PRINT "Database successfully purged;"; deletedCount; "of"; sectionCount; "sections removed."
 END FUNCTION
 
 FUNCTION tableExists%% (this$, index$)
