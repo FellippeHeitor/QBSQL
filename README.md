@@ -36,7 +36,7 @@ qbsql> SELECT name, credit FROM Customers WHERE credit > 5 AND city <> 'Rome'
 name | credit
 -----+-------
 Ann  | 12.5
- 1 records selected.
+1 record selected.
 qbsql> EXIT
 ```
 
@@ -49,7 +49,7 @@ qbsql> EXIT
 | `CREATE TABLE [IF NOT EXISTS] t (col type [PRIMARY KEY] [AUTOINCREMENT], ...)` | Types: `INT`, `FLOAT`, `TEXT`, `TEXT(n)`. `INTEGER`, `VARCHAR(n)`, `CHAR(n)`, `REAL` and `DOUBLE` are converted to these. |
 | `DROP TABLE t`, `TRUNCATE TABLE t` | |
 | `TABLES` (or `SHOW TABLES`), `DESCRIBE t` | List tables, or the columns of one table. |
-| `SELECT * \| col, col FROM t [WHERE ...]` | |
+| `SELECT * \| col, col \| COUNT(*) FROM t [WHERE ...] [ORDER BY col [ASC\|DESC], ...] [LIMIT n [OFFSET m]]` | Clauses go in this order. `ORDER BY` can use columns that aren't selected. |
 | `INSERT INTO t [(col, col)] VALUES (v, v)[, (v, v)...]` | |
 | `UPDATE t SET col = v[, col = v] [WHERE ...]` | |
 | `DELETE FROM t [WHERE ...]` | |
@@ -160,8 +160,16 @@ Column names are case-insensitive, so `Name` and `name` can't both be used. `sta
 | `update(table$, set$, where$)` | `update("T", "a='new', b=2", "id=1")` |
 | `deleteFrom(table$, where$)` | `deleteFrom("T", "a='x'")` |
 | `selectFrom(table$, columns$, where$)` | `selectFrom("T", "b, a", "a='x'")` |
+| `selectRows(table$, columns$, where$, orderBy$, offset&, limit&)` | `selectRows("T", "a", "", "b DESC, a", 0, 10)` |
 
-`selectFrom` returns matching rows in the order they were inserted. An empty `columns$`, or `*`, selects every column in schema order. The result stays available until the next `selectFrom`:
+`selectFrom` returns matching rows in the order they were inserted. An empty `columns$`, or `*`, selects every column in schema order. `COUNT(*)` as `columns$` returns one row with one column, `COUNT(*)`, holding the number of matching rows.
+
+`selectRows` does the same, then sorts and trims the result:
+
+- `orderBy$` lists columns, each optionally followed by `ASC` or `DESC`, separated by commas. `int` and `float` columns sort by value, and text columns sort as text, case-sensitive. Rows that tie keep their insertion order. An empty `orderBy$` keeps insertion order.
+- `offset&` skips that many rows, then `limit&` keeps at most that many. A negative `limit&` means no limit. `selectFrom(t, c, w)` is `selectRows(t, c, w, "", 0, -1)`.
+
+The result stays available until the next `selectFrom` or `selectRows`:
 
 | Variable | Contents |
 |---|---|
@@ -226,7 +234,7 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 
 ## Known issues
 
-- **`SELECT` has no `ORDER BY`, `LIMIT`, joins or aggregates.**
+- **`SELECT` has no joins, `GROUP BY`, `DISTINCT`, or aggregates other than `COUNT(*)`.**
 - **The command prompt reads one line per command.** No multi-line commands, history or line editing.
 - **`WHERE` is limited.** No `OR`, parentheses, `IN`, `BETWEEN` or `IS NULL`.
 - **No rollback, locking or crash safety.** Each save rewrites the whole file.

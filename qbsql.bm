@@ -20,12 +20,22 @@ END FUNCTION
 
 FUNCTION selectFrom%% (this$, columns$, where$)
     'SELECT CustomerName, City FROM Customers WHERE Country='Mexico';
-    'Fills QBSQL_Result$ (see qbsql.bi). An empty columns$ or "*" selects every column.
+    'Same as selectRows without sorting or a limit.
+    selectFrom%% = selectRows(this$, columns$, where$, "", 0, -1)
+END FUNCTION
+
+FUNCTION selectRows%% (this$, columns$, where$, orderBy$, offset AS LONG, limit AS LONG)
+    'SELECT columns FROM this WHERE ... ORDER BY ... LIMIT limit OFFSET offset
+    'Fills QBSQL_Result$ (see qbsql.bi). An empty columns$ or "*" selects every column,
+    'and "COUNT(*)" returns one row with the number of matching rows.
+    'orderBy$ is "column [ASC|DESC], ...", or empty for insertion order.
+    'offset skips that many rows first; a negative limit means no limit.
 
     SHARED IniCurrentFile$
-    DIM index$, thisTable$, arg$, thisArg$
-    DIM columnCount AS LONG, col AS LONG, i AS LONG, r AS LONG, c AS LONG
-    DIM totalColumns AS LONG, totalRows AS LONG, totalConditions AS LONG
+    DIM index$, thisTable$, arg$, thisArg$, u$
+    DIM columnCount AS LONG, col AS LONG, i AS LONG, r AS LONG, c AS LONG, k AS LONG
+    DIM totalColumns AS LONG, totalRows AS LONG, totalConditions AS LONG, totalKeys AS LONG
+    DIM first AS LONG, last AS LONG, countOnly AS _BYTE
 
     QBSQL_ResultRows = 0
     QBSQL_ResultColumns = 0
@@ -46,7 +56,10 @@ FUNCTION selectFrom%% (this$, columns$, where$)
 
     'validate columns$
     arg$ = trimmed$(columns$)
-    IF arg$ = "" OR arg$ = "*" THEN
+    IF UCASE$(Replace(arg$, " ", "", 0, 0)) = "COUNT(*)" THEN
+        countOnly = -1
+        totalColumns = 1
+    ELSEIF arg$ = "" OR arg$ = "*" THEN
         totalColumns = columnCount
         REDIM column(1 TO totalColumns) AS LONG
         FOR i = 1 TO totalColumns
@@ -59,7 +72,11 @@ FUNCTION selectFrom%% (this$, columns$, where$)
             thisArg$ = nextItem$(arg$, ",")
             column(i) = columnIndex(thisTable$, thisArg$)
             IF column(i) = 0 THEN
-                IF QBSQL_verbose THEN PRINT "Column '" + thisArg$ + "' does not exist in table '" + this$ + "'."
+                IF UCASE$(Replace(thisArg$, " ", "", 0, 0)) = "COUNT(*)" THEN
+                    IF QBSQL_verbose THEN PRINT "COUNT(*) can't be combined with other columns."
+                ELSE
+                    IF QBSQL_verbose THEN PRINT "Column '" + thisArg$ + "' does not exist in table '" + this$ + "'."
+                END IF
                 EXIT FUNCTION
             END IF
         NEXT
@@ -67,6 +84,31 @@ FUNCTION selectFrom%% (this$, columns$, where$)
 
     REDIM condition$(1 TO 1, 1 TO 4)
     IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
+
+    'validate orderBy$: sortColumn(k), negative for DESC
+    arg$ = trimmed$(orderBy$)
+    IF LEN(arg$) THEN
+        totalKeys = countItems(arg$, ",")
+        REDIM sortColumn(1 TO totalKeys) AS LONG, sortNumber(1 TO totalKeys) AS _BYTE
+        FOR k = 1 TO totalKeys
+            thisArg$ = nextItem$(arg$, ",")
+            u$ = UCASE$(thisArg$)
+            r = 1
+            IF RIGHT$(u$, 4) = " ASC" THEN
+                thisArg$ = trimmed$(LEFT$(thisArg$, LEN(thisArg$) - 4))
+            ELSEIF RIGHT$(u$, 5) = " DESC" THEN
+                thisArg$ = trimmed$(LEFT$(thisArg$, LEN(thisArg$) - 5))
+                r = -1
+            END IF
+            col = columnIndex(thisTable$, thisArg$)
+            IF col = 0 THEN
+                IF QBSQL_verbose THEN PRINT "Column '" + thisArg$ + "' in ORDER BY does not exist in table '" + this$ + "'."
+                EXIT FUNCTION
+            END IF
+            sortColumn(k) = col * r
+            sortNumber(k) = isNumberColumn(thisTable$, col)
+        NEXT
+    END IF
 
     'find matching rows, in the order they were inserted
     REDIM rowId(1 TO 100) AS LONG
@@ -78,25 +120,118 @@ FUNCTION selectFrom%% (this$, columns$, where$)
         END IF
     NEXT
 
+    IF countOnly THEN
+        'one row holding the count; OFFSET and LIMIT apply to that row
+        QBSQL_ResultColumns = 1
+        IF offset < 1 AND limit <> 0 THEN QBSQL_ResultRows = 1
+        REDIM QBSQL_Result$(0 TO QBSQL_ResultRows, 1 TO 1), QBSQL_ResultId&(0 TO QBSQL_ResultRows)
+        QBSQL_Result$(0, 1) = "COUNT(*)"
+        IF QBSQL_ResultRows THEN QBSQL_Result$(1, 1) = LTRIM$(STR$(totalRows))
+        selectRows%% = -1
+        IF QBSQL_verbose THEN printResult
+        EXIT FUNCTION
+    END IF
+
+    IF totalKeys > 0 AND totalRows > 1 THEN
+        REDIM sortText$(1 TO totalRows, 1 TO totalKeys), sortValue#(1 TO totalRows, 1 TO totalKeys)
+        FOR r = 1 TO totalRows
+            FOR k = 1 TO totalKeys
+                sortText$(r, k) = ReadSetting("", rowSection$(thisTable$, rowId(r)), ReadSetting("", thisTable$, columnKey$(ABS(sortColumn(k)), "name")))
+                sortValue#(r, k) = VAL(sortText$(r, k))
+            NEXT
+        NEXT
+        sortRows rowId(), totalRows, sortColumn(), sortNumber(), sortText$(), sortValue#()
+    END IF
+
+    'apply OFFSET and LIMIT
+    first = offset + 1
+    IF first < 1 THEN first = 1
+    last = totalRows
+    IF limit >= 0 AND first + limit - 1 < last THEN last = first + limit - 1
+    IF last < first THEN last = first - 1
+
     'fill the result set
-    REDIM QBSQL_Result$(0 TO totalRows, 1 TO totalColumns), QBSQL_ResultId&(0 TO totalRows)
+    REDIM QBSQL_Result$(0 TO last - first + 1, 1 TO totalColumns), QBSQL_ResultId&(0 TO last - first + 1)
     FOR c = 1 TO totalColumns
         QBSQL_Result$(0, c) = ReadSetting("", thisTable$, columnKey$(column(c), "name"))
     NEXT
-    FOR r = 1 TO totalRows
-        QBSQL_ResultId&(r) = rowId(r)
+    FOR r = 1 TO last - first + 1
+        QBSQL_ResultId&(r) = rowId(first + r - 1)
         FOR c = 1 TO totalColumns
-            QBSQL_Result$(r, c) = ReadSetting("", rowSection$(thisTable$, rowId(r)), QBSQL_Result$(0, c))
+            QBSQL_Result$(r, c) = ReadSetting("", rowSection$(thisTable$, QBSQL_ResultId&(r)), QBSQL_Result$(0, c))
         NEXT
     NEXT
-    QBSQL_ResultRows = totalRows
+    QBSQL_ResultRows = last - first + 1
     QBSQL_ResultColumns = totalColumns
 
-    selectFrom%% = -1
+    selectRows%% = -1
     IF QBSQL_verbose THEN
         printResult
-        PRINT totalRows; "records selected."
+        PRINT plural$(QBSQL_ResultRows, "record"); " selected."
     END IF
+END FUNCTION
+
+SUB sortRows (rowId() AS LONG, total AS LONG, sortColumn() AS LONG, sortNumber() AS _BYTE, sortText$(), sortValue#())
+    'Stable bottom-up merge sort of rowId(1 TO total) by the sort keys.
+    'Sorts positions 1 TO total, which index both rowId() and the key arrays.
+    DIM size AS LONG, lo AS LONG, mid AS LONG, hi AS LONG, a AS LONG, b AS LONG, o AS LONG, i AS LONG
+    REDIM order(1 TO total) AS LONG, merged(1 TO total) AS LONG
+    FOR i = 1 TO total: order(i) = i: NEXT
+
+    size = 1
+    DO WHILE size < total
+        lo = 1
+        DO WHILE lo <= total
+            mid = lo + size - 1
+            hi = lo + 2 * size - 1
+            IF mid > total THEN mid = total
+            IF hi > total THEN hi = total
+            a = lo: b = mid + 1: o = lo
+            DO WHILE o <= hi
+                IF a <= mid AND b <= hi THEN
+                    IF compareRows(order(a), order(b), sortColumn(), sortNumber(), sortText$(), sortValue#()) <= 0 THEN
+                        merged(o) = order(a): a = a + 1
+                    ELSE
+                        merged(o) = order(b): b = b + 1
+                    END IF
+                ELSEIF a <= mid THEN
+                    merged(o) = order(a): a = a + 1
+                ELSE
+                    merged(o) = order(b): b = b + 1
+                END IF
+                o = o + 1
+            LOOP
+            lo = lo + 2 * size
+        LOOP
+        FOR i = 1 TO total: order(i) = merged(i): NEXT
+        size = size * 2
+    LOOP
+
+    FOR i = 1 TO total: merged(i) = rowId(order(i)): NEXT
+    FOR i = 1 TO total: rowId(i) = merged(i): NEXT
+END SUB
+
+FUNCTION compareRows% (a AS LONG, b AS LONG, sortColumn() AS LONG, sortNumber() AS _BYTE, sortText$(), sortValue#())
+    '-1, 0 or 1 as row a sorts before, with or after row b
+    DIM k AS LONG, c AS INTEGER
+    FOR k = 1 TO UBOUND(sortColumn)
+        IF sortNumber(k) THEN
+            c = SGN(sortValue#(a, k) - sortValue#(b, k))
+        ELSEIF sortText$(a, k) < sortText$(b, k) THEN
+            c = -1
+        ELSEIF sortText$(a, k) > sortText$(b, k) THEN
+            c = 1
+        ELSE
+            c = 0
+        END IF
+        IF sortColumn(k) < 0 THEN c = -c
+        IF c THEN compareRows% = c: EXIT FUNCTION
+    NEXT
+END FUNCTION
+
+FUNCTION plural$ (n AS LONG, word$)
+    'plural$(1, "record") = "1 record", plural$(2, "record") = "2 records"
+    IF n = 1 THEN plural$ = "1 " + word$ ELSE plural$ = LTRIM$(STR$(n)) + " " + word$ + "s"
 END FUNCTION
 
 SUB printResult
@@ -160,7 +295,7 @@ FUNCTION deleteFrom%% (this$, where$)
     WriteSetting "", thisTable$, "recordcount", STR$(VAL(ReadSetting("", thisTable$, "recordcount")) - totalRecords)
 
     deleteFrom%% = -1
-    IF QBSQL_verbose THEN PRINT totalRecords; "records marked for deletion."
+    IF QBSQL_verbose THEN PRINT plural$(totalRecords, "record"); " marked for deletion."
 END FUNCTION
 
 FUNCTION update%% (this$, set$, where$)
@@ -232,7 +367,7 @@ FUNCTION update%% (this$, set$, where$)
     NEXT
 
     update%% = -1
-    IF QBSQL_verbose THEN PRINT totalRecords; "records affected."
+    IF QBSQL_verbose THEN PRINT plural$(totalRecords, "record"); " affected."
 END FUNCTION
 
 FUNCTION insertInto%% (this$, columns$, values$)
@@ -342,7 +477,7 @@ FUNCTION insertInto%% (this$, columns$, values$)
     LOOP WHILE LEN(arg$)
 
     insertInto%% = -1
-    IF QBSQL_verbose THEN PRINT totalRecords; "records inserted."
+    IF QBSQL_verbose THEN PRINT plural$(totalRecords, "record"); " inserted."
 END FUNCTION
 
 FUNCTION validateValue$ (__value$, __dataType$)
@@ -725,8 +860,9 @@ FUNCTION QBSQL_Execute%% (text$)
     'Runs one SQL-like command, such as SELECT name FROM Customers WHERE id=1.
     'Type HELP at the prompt (or see README.md) for the full list.
     SHARED IniCurrentFile$
-    DIM cmd$, u$, arg$, table$, columns$, values$, where$, set$, option$
+    DIM cmd$, u$, arg$, table$, columns$, values$, where$, set$, option$, orderBy$
     DIM f AS LONG, w AS LONG, s AS LONG, v AS LONG, p AS LONG, success AS _BYTE
+    DIM o AS LONG, l AS LONG, limit AS LONG, offset AS LONG
 
     cmd$ = trimmed$(text$)
     DO WHILE RIGHT$(cmd$, 1) = ";"
@@ -737,13 +873,32 @@ FUNCTION QBSQL_Execute%% (text$)
 
     SELECT CASE -1
         CASE startsWith(u$, "SELECT")
+            'SELECT columns FROM table [WHERE ...] [ORDER BY ...] [LIMIT n [OFFSET m]]
             f = findKeyword(cmd$, "FROM", 1)
-            IF f = 0 THEN syntaxError "SELECT columns FROM table [WHERE conditions]": EXIT FUNCTION
+            IF f = 0 THEN syntaxError "SELECT columns FROM table [WHERE conditions] [ORDER BY column [DESC], ...] [LIMIT n [OFFSET m]]": EXIT FUNCTION
             columns$ = trimmed$(MID$(cmd$, 7, f - 7))
             w = findKeyword(cmd$, "WHERE", f)
-            table$ = between$(cmd$, f + 4, w)
-            IF w THEN IF NOT whereClause(MID$(cmd$, w + 5), where$) THEN EXIT FUNCTION
-            QBSQL_Execute%% = selectFrom(table$, columns$, where$)
+            o = findKeyword(cmd$, "ORDER", f)
+            l = findKeyword(cmd$, "LIMIT", f)
+            'clauses must come in this order
+            IF (w > 0 AND o > 0 AND o < w) OR (w > 0 AND l > 0 AND l < w) OR (o > 0 AND l > 0 AND l < o) THEN
+                syntaxError "SELECT columns FROM table [WHERE ...] [ORDER BY ...] [LIMIT ...]": EXIT FUNCTION
+            END IF
+            table$ = between$(cmd$, f + 4, firstOf&(w, firstOf&(o, l)))
+            IF w THEN IF NOT whereClause(between$(cmd$, w + 5, firstOf&(o, l)), where$) THEN EXIT FUNCTION
+            orderBy$ = ""
+            IF o THEN
+                orderBy$ = between$(cmd$, o + 5, l)
+                IF NOT startsWith(UCASE$(orderBy$), "BY") OR LEN(trimmed$(MID$(orderBy$, 3))) = 0 THEN
+                    syntaxError "ORDER BY column [ASC|DESC][, column [ASC|DESC]...]": EXIT FUNCTION
+                END IF
+                orderBy$ = trimmed$(MID$(orderBy$, 3))
+            END IF
+            limit = -1: offset = 0
+            IF l THEN
+                IF NOT limitClause(between$(cmd$, l + 5, 0), limit, offset) THEN EXIT FUNCTION
+            END IF
+            QBSQL_Execute%% = selectRows(nameOf$(table$), columns$, where$, orderBy$, offset, limit)
 
         CASE startsWith(u$, "INSERT INTO")
             v = findKeyword(cmd$, "VALUES", 1)
@@ -873,7 +1028,8 @@ SUB showHelp
     PRINT "            BACKUP DATABASE name TO file   COMMIT   PACK (purge deleted rows)"
     PRINT "Tables:     CREATE TABLE [IF NOT EXISTS] t (id INT PRIMARY KEY AUTOINCREMENT, name TEXT(30))"
     PRINT "            DROP TABLE t   TRUNCATE TABLE t   TABLES   DESCRIBE t"
-    PRINT "Rows:       SELECT * | col, col FROM t [WHERE cond [AND cond...]]"
+    PRINT "Rows:       SELECT * | col, col | COUNT(*) FROM t [WHERE cond [AND cond...]]"
+    PRINT "                [ORDER BY col [ASC|DESC], ...] [LIMIT n [OFFSET m]]"
     PRINT "            INSERT INTO t [(col, col)] VALUES (v, v)[, (v, v)...]"
     PRINT "            UPDATE t SET col = v[, col = v] [WHERE ...]   DELETE FROM t [WHERE ...]"
     PRINT "Conditions: col = v, <> (or !=), <, >, <=, >=, col [NOT] LIKE 'A%_'. Quote text: 'like this'."
@@ -894,7 +1050,7 @@ FUNCTION showTables%%
         IF tableExists(name$, index$) THEN
             IF index$ = LTRIM$(STR$(i)) THEN
                 total = total + 1
-                PRINT name$; " ("; LTRIM$(STR$(recordCount(name$))); " records)"
+                PRINT name$; " ("; plural$(recordCount(name$), "record"); ")"
             END IF
         END IF
     NEXT
@@ -994,6 +1150,47 @@ FUNCTION escapeQuoted$ (text$)
         result$ = result$ + c$
     NEXT
     escapeQuoted$ = result$
+END FUNCTION
+
+FUNCTION firstOf& (a AS LONG, b AS LONG)
+    'The smaller of two keyword positions, where 0 means "not found"
+    IF a = 0 THEN
+        firstOf& = b
+    ELSEIF b = 0 OR a < b THEN
+        firstOf& = a
+    ELSE
+        firstOf& = b
+    END IF
+END FUNCTION
+
+FUNCTION isWholeNumber%% (text$)
+    'True for one or more digits and nothing else
+    DIM p AS LONG
+    IF LEN(text$) = 0 OR LEN(text$) > 9 THEN EXIT FUNCTION
+    FOR p = 1 TO LEN(text$)
+        IF INSTR("0123456789", MID$(text$, p, 1)) = 0 THEN EXIT FUNCTION
+    NEXT
+    isWholeNumber%% = -1
+END FUNCTION
+
+FUNCTION limitClause%% (text$, limit AS LONG, offset AS LONG)
+    'Parses "n" or "n OFFSET m"
+    DIM p AS LONG, n$, m$
+    p = findKeyword(text$, "OFFSET", 1)
+    IF p THEN
+        n$ = trimmed$(LEFT$(text$, p - 1))
+        m$ = trimmed$(MID$(text$, p + 6))
+    ELSE
+        n$ = trimmed$(text$)
+        m$ = "0"
+    END IF
+    IF NOT isWholeNumber(n$) OR NOT isWholeNumber(m$) THEN
+        syntaxError "LIMIT count [OFFSET skip], with whole numbers"
+        EXIT FUNCTION
+    END IF
+    limit = VAL(n$)
+    offset = VAL(m$)
+    limitClause%% = -1
 END FUNCTION
 
 FUNCTION whereClause%% (text$, where$)
@@ -1151,7 +1348,7 @@ FUNCTION parseWhere%% (where$, this$, thisTable$, condition$(), total AS LONG)
     'and "N" (number column) or "T" (text column).
     'Conditions are separated by commas and must all be true (AND).
     'An empty clause gives no conditions, so every record matches.
-    DIM arg$, thisArg$, op$, colType$, p AS LONG, k AS LONG, n AS LONG, col AS LONG
+    DIM arg$, thisArg$, op$, p AS LONG, k AS LONG, n AS LONG, col AS LONG
 
     total = 0
     IF LEN(trimmed$(where$)) = 0 THEN
@@ -1210,9 +1407,7 @@ FUNCTION parseWhere%% (where$, this$, thisTable$, condition$(), total AS LONG)
         END IF
 
         'number columns compare by value; text columns compare as text
-        colType$ = UCASE$(ReadSetting("", thisTable$, columnKey$(col, "type")))
-        IF INSTR(colType$, "(") THEN colType$ = LEFT$(colType$, INSTR(colType$, "(") - 1)
-        IF (colType$ = "INT" OR colType$ = "FLOAT") AND RIGHT$(op$, 4) <> "LIKE" THEN
+        IF isNumberColumn(thisTable$, col) AND RIGHT$(op$, 4) <> "LIKE" THEN
             condition$(total, 4) = "N"
         ELSE
             condition$(total, 4) = "T"
@@ -1309,6 +1504,14 @@ FUNCTION columnIndex& (thisTable$, columnName$)
             EXIT FUNCTION
         END IF
     NEXT
+END FUNCTION
+
+FUNCTION isNumberColumn%% (thisTable$, column AS LONG)
+    'True for int and float columns, which compare and sort by value
+    DIM colType$
+    colType$ = UCASE$(ReadSetting("", thisTable$, columnKey$(column, "type")))
+    IF INSTR(colType$, "(") THEN colType$ = LEFT$(colType$, INSTR(colType$, "(") - 1)
+    isNumberColumn%% = (colType$ = "INT" OR colType$ = "FLOAT")
 END FUNCTION
 
 FUNCTION isAutoincrement%% (thisTable$, column AS LONG)

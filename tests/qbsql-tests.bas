@@ -146,6 +146,40 @@ same "word 'like' rows", "0", num$(QBSQL_ResultRows)
 ok "LIKE without column refused", NOT selectFrom("Customers", "name", "LIKE 'a'")
 ok "LIKE on unknown column refused", NOT selectFrom("Customers", "name", "nope LIKE 'a'")
 
+PRINT "ORDER BY, LIMIT, COUNT(*)"
+ok "order by number DESC", selectRows("Customers", "name", "", "credit DESC", 0, -1)
+same "numeric order, stable for ties", "Cid|Bob|Annab|Dee|X|Y", resultRows$
+same "row ids follow the order", "3", num$(QBSQL_ResultId&(1))
+ok "order by number ASC", selectRows("Customers", "name", "", "credit asc", 0, -1)
+same "10.5 sorts after 4.9", "X|Y|Dee|Annab|Bob|Cid", resultRows$
+ok "order by text", selectRows("Customers", "name", "", "city", 0, -1)
+same "text order", "X|Y|Annab|Dee|Bob|Cid", resultRows$
+ok "order by two columns", selectRows("Customers", "name", "", "city DESC, name DESC", 0, -1)
+same "second key breaks ties", "Cid|Bob|Dee|Annab|Y|X", resultRows$
+ok "order with WHERE", selectRows("Customers", "name, credit", "credit>0", "name DESC", 0, -1)
+same "ordered matches", "Dee,2|Cid,10.5|Bob,4.9|Annab,3", resultRows$
+ok "limit", selectRows("Customers", "name", "", "credit DESC", 0, 2)
+same "limit rows", "Cid|Bob", resultRows$
+ok "offset and limit", selectRows("Customers", "name", "", "credit DESC", 1, 2)
+same "offset rows", "Bob|Annab", resultRows$
+ok "offset near the end", selectRows("Customers", "name", "", "credit DESC", 5, 10)
+same "last row", "Y", resultRows$
+ok "offset past the end", selectRows("Customers", "name", "", "", 10, -1)
+same "no rows past the end", "0/name", num$(QBSQL_ResultRows) + "/" + resultRow$(0)
+ok "limit 0", selectRows("Customers", "name", "", "", 0, 0)
+same "limit 0 rows", "0", num$(QBSQL_ResultRows)
+ok "unknown ORDER BY column refused", NOT selectRows("Customers", "name", "", "nope DESC", 0, -1)
+ok "count(*)", selectRows("Customers", "count(*)", "credit>=3", "", 0, -1)
+same "count result", "COUNT(*)/3", resultRow$(0) + "/" + resultRow$(1)
+ok "count with spaces, through selectFrom", selectFrom("Customers", "COUNT( * )", "")
+same "count all", "6", resultRows$
+ok "count of nothing", selectFrom("Customers", "count(*)", "name='Nobody'")
+same "count zero", "1/0", num$(QBSQL_ResultRows) + "/" + resultRows$
+ok "count(*) with other columns refused", NOT selectFrom("Customers", "count(*), name", "")
+ok "selectFrom keeps insertion order", selectFrom("Customers", "name", "")
+same "insertion order", "Annab|Bob|Cid|X|Y|Dee", resultRows$
+same "plural", "0 records/1 record/2 records", plural$(0, "record") + "/" + plural$(1, "record") + "/" + plural$(2, "record")
+
 PRINT "deleteFrom"
 'Annab (3, Frankfurt), Bob (4.9, Paris), X, Y (no credit = 0) and Dee (2, Oslo) match
 ok "AND of < and <>", deleteFrom("Customers", "credit<5, city<>'Rome'")
@@ -251,6 +285,27 @@ ok "prompt NOT LIKE AND <", QBSQL_Execute("SELECT name FROM People WHERE name NO
 same "prompt NOT LIKE rows", "Ann|Bob", resultRows$
 ok "prompt LIKE with comma in quotes", QBSQL_Execute("SELECT name FROM People WHERE city LIKE '%, %'")
 same "prompt LIKE comma rows", "Bob", resultRows$
+ok "prompt ORDER BY DESC", QBSQL_Execute("SELECT name FROM People ORDER BY age DESC")
+same "prompt ordered", "Cid|Ann|Bob|Dee", resultRows$
+ok "prompt WHERE, ORDER BY, LIMIT", QBSQL_Execute("SELECT name FROM People WHERE age > 20 ORDER BY name DESC LIMIT 2")
+same "prompt limited", "Cid|Bob", resultRows$
+ok "prompt LIMIT OFFSET", QBSQL_Execute("select name from People order by age limit 2 offset 1;")
+same "prompt offset", "Bob|Ann", resultRows$
+ok "prompt LIMIT alone", QBSQL_Execute("SELECT name FROM People LIMIT 1")
+same "prompt LIMIT alone rows", "Ann", resultRows$
+ok "prompt COUNT(*)", QBSQL_Execute("SELECT COUNT(*) FROM People")
+same "prompt count", "4", resultRows$
+ok "prompt COUNT(*) WHERE", QBSQL_Execute("select count(*) from People where city like '%, %'")
+same "prompt count where", "1", resultRows$
+ok "prompt keywords inside quotes", QBSQL_Execute("SELECT name FROM People WHERE city = 'x order by limit 1' ORDER BY name")
+same "prompt quoted keywords rows", "0", num$(QBSQL_ResultRows)
+ok "bad LIMIT refused", NOT QBSQL_Execute("SELECT name FROM People LIMIT x")
+ok "negative LIMIT refused", NOT QBSQL_Execute("SELECT name FROM People LIMIT -1")
+ok "LIMIT with junk refused", NOT QBSQL_Execute("SELECT name FROM People LIMIT 1 2")
+ok "ORDER without BY refused", NOT QBSQL_Execute("SELECT name FROM People ORDER age")
+ok "empty ORDER BY refused", NOT QBSQL_Execute("SELECT name FROM People ORDER BY")
+ok "clauses out of order refused", NOT QBSQL_Execute("SELECT name FROM People LIMIT 1 WHERE age > 1")
+ok "ORDER BY after LIMIT refused", NOT QBSQL_Execute("SELECT name FROM People LIMIT 1 ORDER BY name")
 ok "SELECT without FROM refused", NOT QBSQL_Execute("SELECT name People")
 ok "update", QBSQL_Execute("UPDATE People SET city = 'Lyon, FR', age = 28 WHERE name = 'Bob'")
 same "updated", "Lyon, FR/28", row$("People", 2, "city") + "/" + row$("People", 2, "age")
