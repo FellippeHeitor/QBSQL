@@ -82,7 +82,7 @@ FUNCTION selectRows%% (this$, columns$, where$, orderBy$, offset AS LONG, limit 
         NEXT
     END IF
 
-    REDIM condition$(1 TO 1, 1 TO 4)
+    REDIM condition$(0 TO 0, 1 TO 4)
     IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
 
     'validate orderBy$: sortColumn(k), negative for DESC
@@ -281,7 +281,7 @@ FUNCTION deleteFrom%% (this$, where$)
     END IF
 
     thisTable$ = "table-" + index$
-    REDIM condition$(1 TO 1, 1 TO 4)
+    REDIM condition$(0 TO 0, 1 TO 4)
     IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
 
     'mark matching records as deleted; go through whole table
@@ -354,7 +354,7 @@ FUNCTION update%% (this$, set$, where$)
         IF col = VAL(ReadSetting("", thisTable$, "primarykey")) THEN keyItem = item
     NEXT
 
-    REDIM condition$(1 TO 1, 1 TO 4)
+    REDIM condition$(0 TO 0, 1 TO 4)
     IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
 
     'find the rows to change; go through whole table
@@ -1085,11 +1085,13 @@ SUB showHelp
     PRINT "            BACKUP DATABASE name TO file   COMMIT   PACK (purge deleted rows)"
     PRINT "Tables:     CREATE TABLE [IF NOT EXISTS] t (id INT PRIMARY KEY AUTOINCREMENT, name TEXT(30))"
     PRINT "            DROP TABLE t   TRUNCATE TABLE t   TABLES   DESCRIBE t"
-    PRINT "Rows:       SELECT * | col, col | COUNT(*) FROM t [WHERE cond [AND cond...]]"
+    PRINT "Rows:       SELECT * | col, col | COUNT(*) FROM t [WHERE cond [AND|OR [NOT] cond...]]"
     PRINT "                [ORDER BY col [ASC|DESC], ...] [LIMIT n [OFFSET m]]"
     PRINT "            INSERT INTO t [(col, col)] VALUES (v, v)[, (v, v)...]"
     PRINT "            UPDATE t SET col = v[, col = v] [WHERE ...]   DELETE FROM t [WHERE ...]"
     PRINT "Conditions: col = v, <> (or !=), <, >, <=, >=, col [NOT] LIKE 'A%_'. Quote text: 'like this'."
+    PRINT "            Combine conditions with AND, OR, NOT and (brackets)."
+    PRINT "A command continues on the next line while a quote or bracket is open, or after a comma."
     PRINT "EXIT or QUIT saves and leaves."
 END SUB
 
@@ -1209,6 +1211,24 @@ FUNCTION escapeQuoted$ (text$)
     escapeQuoted$ = result$
 END FUNCTION
 
+FUNCTION QBSQL_IsComplete%% (text$)
+    'False while text$ has an open single quote or bracket, or ends with a comma,
+    'so a prompt knows to read another line before running the command.
+    DIM p AS LONG, c$, quote AS _BYTE, depth AS LONG
+    FOR p = 1 TO LEN(text$)
+        c$ = MID$(text$, p, 1)
+        IF c$ = "'" THEN
+            quote = NOT quote
+        ELSEIF quote = 0 THEN
+            IF c$ = "(" THEN depth = depth + 1
+            IF c$ = ")" THEN depth = depth - 1
+        END IF
+    NEXT
+    IF quote OR depth > 0 THEN EXIT FUNCTION
+    IF RIGHT$(trimmed$(text$), 1) = "," THEN EXIT FUNCTION
+    QBSQL_IsComplete%% = -1
+END FUNCTION
+
 FUNCTION firstOf& (a AS LONG, b AS LONG)
     'The smaller of two keyword positions, where 0 means "not found"
     IF a = 0 THEN
@@ -1251,19 +1271,9 @@ FUNCTION limitClause%% (text$, limit AS LONG, offset AS LONG)
 END FUNCTION
 
 FUNCTION whereClause%% (text$, where$)
-    'Converts "a = 1 AND b <> 'x'" into the library's "a = 1,b <> 'x'"
-    DIM p AS LONG
+    'Prepares a WHERE clause for the library, which understands AND, OR, NOT and brackets
     where$ = escapeQuoted$(trimmed$(text$))
-    IF where$ = "" THEN syntaxError "WHERE condition [AND condition...]": EXIT FUNCTION
-    IF findKeyword(where$, "OR", 1) THEN
-        IF QBSQL_verbose THEN PRINT "OR is not supported in WHERE; only AND."
-        EXIT FUNCTION
-    END IF
-    DO
-        p = findKeyword(where$, "AND", 1)
-        IF p = 0 THEN EXIT DO
-        where$ = trimmed$(LEFT$(where$, p - 1)) + "," + trimmed$(MID$(where$, p + 3))
-    LOOP
+    IF where$ = "" THEN syntaxError "WHERE condition [AND|OR condition...]": EXIT FUNCTION
     whereClause%% = -1
 END FUNCTION
 
@@ -1401,115 +1411,249 @@ FUNCTION valueOf$ (raw$)
 END FUNCTION
 
 FUNCTION parseWhere%% (where$, this$, thisTable$, condition$(), total AS LONG)
-    'Splits a WHERE clause into condition$(n, 1 TO 4) = column, operator, value,
-    'and "N" (number column) or "T" (text column).
-    'Conditions are separated by commas and must all be true (AND).
+    'Parses a WHERE clause such as "a=1, b<>'x'" or "a=1 OR (b>2 AND NOT c LIKE 'x%')".
+    'A comma means AND. AND binds tighter than OR, and NOT tighter than both.
+    'Fills condition$(n, 1 TO 4) = column, operator, value, and "N" (number column)
+    'or "T" (text column), and condition$(0, 1) with the clause in postfix order:
+    'condition numbers and the operators & (AND), | (OR) and ! (NOT), separated by spaces.
     'An empty clause gives no conditions, so every record matches.
-    DIM arg$, thisArg$, op$, p AS LONG, k AS LONG, n AS LONG, col AS LONG
+    DIM text$, c$, current$, kind$, top$, program$
+    DIM p AS LONG, quote AS _BYTE, totalTokens AS LONG, t AS LONG, k AS LONG
+    DIM depth AS LONG, expectOperand AS _BYTE
 
     total = 0
+    REDIM condition$(0 TO 0, 1 TO 4)
     IF LEN(trimmed$(where$)) = 0 THEN
         parseWhere%% = -1
         EXIT FUNCTION
     END IF
 
-    REDIM condition$(1 TO countItems(where$, ","), 1 TO 4)
-    arg$ = where$
-    DO
-        thisArg$ = nextItem$(arg$, ",")
-
-        'the first operator found splits column from value
-        op$ = ""
-        FOR p = 1 TO LEN(thisArg$)
-            SELECT CASE MID$(thisArg$, p, 2)
-                CASE ">=", "<=", "<>"
-                    op$ = MID$(thisArg$, p, 2)
-                CASE "!="
-                    op$ = "<>"
-                CASE ELSE
-                    IF INSTR("=<>", MID$(thisArg$, p, 1)) THEN op$ = MID$(thisArg$, p, 1)
-            END SELECT
-            IF LEN(op$) THEN EXIT FOR
-        NEXT
-        n = LEN(op$)
-        IF op$ = "<>" THEN n = 2 'also covers !=
-
-        'LIKE and NOT LIKE, when they come before any operator character
-        k = findKeyword(thisArg$, "LIKE", 1)
-        IF k > 0 AND (op$ = "" OR k < p) THEN
-            p = k
-            n = 4
-            op$ = "LIKE"
-            IF RIGHT$(UCASE$(RTRIM$(LEFT$(thisArg$, k - 1))), 4) = " NOT" THEN
-                p = LEN(RTRIM$(LEFT$(thisArg$, k - 1))) - 2
-                n = k + 4 - p
-                op$ = "NOT LIKE"
+    'split into tokens: conditions, (, ), and the operators , AND OR NOT
+    text$ = where$
+    REDIM token$(1 TO 10), tokenKind$(1 TO 10)
+    p = 1
+    DO WHILE p <= LEN(text$)
+        c$ = MID$(text$, p, 1)
+        kind$ = ""
+        IF quote THEN
+            IF c$ = "'" THEN quote = 0
+        ELSEIF c$ = "'" THEN
+            quote = -1
+        ELSEIF c$ = "\" THEN
+            current$ = current$ + MID$(text$, p, 2) 'escaped , or ; stays in the value
+            p = p + 2
+            _CONTINUE
+        ELSEIF c$ = "(" OR c$ = ")" THEN
+            kind$ = c$
+        ELSEIF c$ = "," THEN
+            kind$ = "&"
+        ELSEIF NOT isWordChar(MID$(text$, p - 1 - (p = 1), 1 + (p = 1))) THEN
+            'NOT is only an operator where a condition would start; "a NOT LIKE b" keeps it
+            IF wordAt(text$, p, "AND") THEN
+                kind$ = "&": p = p + 2
+            ELSEIF wordAt(text$, p, "OR") THEN
+                kind$ = "|": p = p + 1
+            ELSEIF wordAt(text$, p, "NOT") AND LEN(trimmed$(current$)) = 0 THEN
+                kind$ = "!": p = p + 2
             END IF
         END IF
-
-        IF op$ = "" THEN
-            IF QBSQL_verbose THEN PRINT "Condition requires =, <>, <, >, <=, >= or LIKE in WHERE clause."
-            EXIT FUNCTION
-        END IF
-
-        total = total + 1
-        condition$(total, 1) = trimmed$(LEFT$(thisArg$, p - 1))
-        condition$(total, 2) = op$
-        condition$(total, 3) = valueOf$(MID$(thisArg$, p + n))
-
-        col = columnIndex(thisTable$, condition$(total, 1))
-        IF col = 0 THEN
-            IF QBSQL_verbose THEN PRINT "Column '" + condition$(total, 1) + "' does not exist in table '" + this$ + "'."
-            EXIT FUNCTION
-        END IF
-
-        'number columns compare by value; text columns compare as text
-        IF isNumberColumn(thisTable$, col) AND RIGHT$(op$, 4) <> "LIKE" THEN
-            condition$(total, 4) = "N"
+        IF LEN(kind$) THEN
+            addToken token$(), tokenKind$(), totalTokens, current$, "C"
+            addToken token$(), tokenKind$(), totalTokens, kind$, kind$
+            current$ = ""
         ELSE
-            condition$(total, 4) = "T"
+            current$ = current$ + c$
         END IF
-    LOOP WHILE LEN(arg$)
+        p = p + 1
+    LOOP
+    addToken token$(), tokenKind$(), totalTokens, current$, "C"
 
+    'parse the conditions
+    k = 0
+    FOR t = 1 TO totalTokens
+        IF tokenKind$(t) = "C" THEN k = k + 1
+    NEXT
+    REDIM condition$(0 TO k, 1 TO 4)
+    FOR t = 1 TO totalTokens
+        IF tokenKind$(t) = "C" THEN
+            total = total + 1
+            IF NOT parseCondition(token$(t), this$, thisTable$, condition$(), total) THEN EXIT FUNCTION
+            token$(t) = LTRIM$(STR$(total))
+        END IF
+    NEXT
+
+    'shunting-yard: reorder the tokens into postfix, checking the syntax on the way
+    REDIM stack$(1 TO totalTokens)
+    expectOperand = -1
+    FOR t = 1 TO totalTokens
+        SELECT CASE tokenKind$(t)
+            CASE "C"
+                IF NOT expectOperand THEN GOTO badClause
+                program$ = program$ + token$(t) + " "
+                expectOperand = 0
+            CASE "(", "!"
+                IF NOT expectOperand THEN GOTO badClause
+                depth = depth + 1: stack$(depth) = tokenKind$(t)
+            CASE "&", "|"
+                IF expectOperand THEN GOTO badClause
+                DO WHILE depth > 0
+                    top$ = stack$(depth)
+                    IF top$ = "(" THEN EXIT DO
+                    IF top$ = "|" AND tokenKind$(t) = "&" THEN EXIT DO
+                    program$ = program$ + top$ + " ": depth = depth - 1
+                LOOP
+                depth = depth + 1: stack$(depth) = tokenKind$(t)
+                expectOperand = -1
+            CASE ")"
+                IF expectOperand THEN GOTO badClause
+                DO
+                    IF depth = 0 THEN GOTO badClause
+                    top$ = stack$(depth): depth = depth - 1
+                    IF top$ = "(" THEN EXIT DO
+                    program$ = program$ + top$ + " "
+                LOOP
+        END SELECT
+    NEXT
+    IF expectOperand THEN GOTO badClause
+    DO WHILE depth > 0
+        IF stack$(depth) = "(" THEN GOTO badClause
+        program$ = program$ + stack$(depth) + " ": depth = depth - 1
+    LOOP
+
+    condition$(0, 1) = RTRIM$(program$)
     parseWhere%% = -1
+    EXIT FUNCTION
+
+    badClause:
+    IF QBSQL_verbose THEN PRINT "Invalid WHERE clause: check AND, OR, NOT and brackets."
+END FUNCTION
+
+SUB addToken (token$(), tokenKind$(), total AS LONG, text$, kind$)
+    'Appends a token; an empty condition is skipped
+    IF kind$ = "C" AND LEN(trimmed$(text$)) = 0 THEN EXIT SUB
+    total = total + 1
+    IF total > UBOUND(token$) THEN REDIM _PRESERVE token$(1 TO total * 2): REDIM _PRESERVE tokenKind$(1 TO total * 2)
+    token$(total) = trimmed$(text$)
+    tokenKind$(total) = kind$
+END SUB
+
+FUNCTION wordAt%% (text$, p AS LONG, word$)
+    'True when word$ is at position p of text$ (any case), not followed by a letter or digit
+    IF UCASE$(MID$(text$, p, LEN(word$))) <> word$ THEN EXIT FUNCTION
+    wordAt%% = NOT isWordChar(MID$(text$, p + LEN(word$), 1))
+END FUNCTION
+
+FUNCTION parseCondition%% (text$, this$, thisTable$, condition$(), n AS LONG)
+    'Splits one "column<op>value" into condition$(n, 1 TO 4)
+    DIM op$, p AS LONG, k AS LONG, size AS LONG, col AS LONG
+
+    'the first operator found splits column from value
+    FOR p = 1 TO LEN(text$)
+        SELECT CASE MID$(text$, p, 2)
+            CASE ">=", "<=", "<>"
+                op$ = MID$(text$, p, 2)
+            CASE "!="
+                op$ = "<>"
+            CASE ELSE
+                IF INSTR("=<>", MID$(text$, p, 1)) THEN op$ = MID$(text$, p, 1)
+        END SELECT
+        IF LEN(op$) THEN EXIT FOR
+    NEXT
+    size = LEN(op$)
+
+    'LIKE and NOT LIKE, when they come before any operator character
+    k = findKeyword(text$, "LIKE", 1)
+    IF k > 0 AND (op$ = "" OR k < p) THEN
+        p = k
+        size = 4
+        op$ = "LIKE"
+        IF RIGHT$(UCASE$(RTRIM$(LEFT$(text$, k - 1))), 4) = " NOT" THEN
+            p = LEN(RTRIM$(LEFT$(text$, k - 1))) - 2
+            size = k + 4 - p
+            op$ = "NOT LIKE"
+        END IF
+    END IF
+
+    IF op$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "Condition '" + text$ + "' requires =, <>, <, >, <=, >= or LIKE."
+        EXIT FUNCTION
+    END IF
+
+    condition$(n, 1) = trimmed$(LEFT$(text$, p - 1))
+    condition$(n, 2) = op$
+    condition$(n, 3) = valueOf$(MID$(text$, p + size))
+
+    col = columnIndex(thisTable$, condition$(n, 1))
+    IF col = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Column '" + condition$(n, 1) + "' does not exist in table '" + this$ + "'."
+        EXIT FUNCTION
+    END IF
+
+    'number columns compare by value; text columns compare as text
+    IF isNumberColumn(thisTable$, col) AND RIGHT$(op$, 4) <> "LIKE" THEN
+        condition$(n, 4) = "N"
+    ELSE
+        condition$(n, 4) = "T"
+    END IF
+    parseCondition%% = -1
 END FUNCTION
 
 FUNCTION rowMatches%% (section$, condition$(), total AS LONG)
-    'True when the record in section$ is active and meets every condition.
+    'True when the record in section$ is active and meets the WHERE clause
+    'that parseWhere stored in condition$().
     'Records marked as deleted, or already removed by pack, never match.
-    DIM i AS LONG, v$, c AS INTEGER
+    DIM program$, item$, depth AS LONG
 
     IF ReadSetting("", section$, "state") <> "active" THEN EXIT FUNCTION
+    IF total = 0 THEN rowMatches%% = -1: EXIT FUNCTION
 
-    FOR i = 1 TO total
-        v$ = ReadSetting("", section$, condition$(i, 1))
-        SELECT CASE condition$(i, 2)
-            CASE "LIKE"
-                IF NOT likeMatch(v$, condition$(i, 3)) THEN EXIT FUNCTION
-            CASE "NOT LIKE"
-                IF likeMatch(v$, condition$(i, 3)) THEN EXIT FUNCTION
+    'run the postfix program on a stack of results
+    REDIM stack(1 TO total) AS _BYTE
+    program$ = condition$(0, 1)
+    DO WHILE LEN(program$)
+        item$ = nextItem$(program$, " ")
+        SELECT CASE item$
+            CASE "&"
+                depth = depth - 1: stack(depth) = stack(depth) AND stack(depth + 1)
+            CASE "|"
+                depth = depth - 1: stack(depth) = stack(depth) OR stack(depth + 1)
+            CASE "!"
+                stack(depth) = NOT stack(depth)
             CASE ELSE
-                'c = -1, 0 or 1 as the stored value is less than, equal to or greater than the condition's
-                IF condition$(i, 4) = "N" THEN
-                    c = SGN(VAL(v$) - VAL(condition$(i, 3)))
-                ELSEIF v$ < condition$(i, 3) THEN
-                    c = -1
-                ELSEIF v$ > condition$(i, 3) THEN
-                    c = 1
-                ELSE
-                    c = 0
-                END IF
-                SELECT CASE condition$(i, 2)
-                    CASE "=": IF c <> 0 THEN EXIT FUNCTION
-                    CASE "<>": IF c = 0 THEN EXIT FUNCTION
-                    CASE "<": IF c >= 0 THEN EXIT FUNCTION
-                    CASE ">": IF c <= 0 THEN EXIT FUNCTION
-                    CASE "<=": IF c > 0 THEN EXIT FUNCTION
-                    CASE ">=": IF c < 0 THEN EXIT FUNCTION
-                END SELECT
+                depth = depth + 1: stack(depth) = conditionMatches(section$, condition$(), VAL(item$))
         END SELECT
-    NEXT
-    rowMatches%% = -1
+    LOOP
+    rowMatches%% = stack(1)
+END FUNCTION
+
+FUNCTION conditionMatches%% (section$, condition$(), i AS LONG)
+    'True when the record in section$ meets condition i
+    DIM v$, c AS INTEGER
+
+    v$ = ReadSetting("", section$, condition$(i, 1))
+    SELECT CASE condition$(i, 2)
+        CASE "LIKE"
+            conditionMatches%% = likeMatch(v$, condition$(i, 3))
+        CASE "NOT LIKE"
+            conditionMatches%% = NOT likeMatch(v$, condition$(i, 3))
+        CASE ELSE
+            'c = -1, 0 or 1 as the stored value is less than, equal to or greater than the condition's
+            IF condition$(i, 4) = "N" THEN
+                c = SGN(VAL(v$) - VAL(condition$(i, 3)))
+            ELSEIF v$ < condition$(i, 3) THEN
+                c = -1
+            ELSEIF v$ > condition$(i, 3) THEN
+                c = 1
+            END IF
+            SELECT CASE condition$(i, 2)
+                CASE "=": conditionMatches%% = (c = 0)
+                CASE "<>": conditionMatches%% = (c <> 0)
+                CASE "<": conditionMatches%% = (c < 0)
+                CASE ">": conditionMatches%% = (c > 0)
+                CASE "<=": conditionMatches%% = (c <= 0)
+                CASE ">=": conditionMatches%% = (c >= 0)
+            END SELECT
+    END SELECT
 END FUNCTION
 
 FUNCTION likeMatch%% (__text$, __pattern$)

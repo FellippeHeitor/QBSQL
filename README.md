@@ -57,9 +57,20 @@ qbsql> EXIT
 | `COMMIT` | Saves changes. The prompt saves after every change anyway. |
 | `HELP`, `EXIT` (or `QUIT`) | `EXIT` saves and leaves. |
 
-Keywords aren't case-sensitive, and a trailing `;` is ignored. `WHERE` conditions are joined with `AND`. Put text values in single quotes; inside them, commas, semicolons and keywords are taken literally, and `''` stands for a quote. Each command must fit on one line.
+Keywords aren't case-sensitive, and a trailing `;` is ignored. `WHERE` conditions can be combined with `AND`, `OR`, `NOT` and brackets (see [`WHERE` syntax](#where-syntax)). Put text values in single quotes; inside them, commas, semicolons and keywords are taken literally, and `''` stands for a quote.
 
-You can also pipe a script in: `QBSQL < script.sql`. End the script with `EXIT`, or the prompt keeps waiting for input.
+A command continues on the next line (the prompt shows `...>`) while a quote or bracket is still open, or when the line ends with a comma. The lines are joined with a space. So a long `CREATE TABLE` or `INSERT ... VALUES` list can be spread out:
+
+```
+qbsql> CREATE TABLE Pets (
+   ...>     id INT PRIMARY KEY AUTOINCREMENT,
+   ...>     name TEXT
+   ...> )
+```
+
+Any other line runs as soon as you press Enter, so `SELECT name` followed by `FROM Pets` on a new line doesn't work.
+
+You can also pipe a script in: `QBSQL < script.sql`. End the script with `EXIT`, or the prompt keeps waiting for input. A quote left open swallows the lines after it, including `EXIT`.
 
 Programs can run the same commands with `QBSQL_Execute("SELECT ...")`, which returns `-1` on success.
 
@@ -189,9 +200,11 @@ Value syntax:
 - An empty `columns$` means "every non-autoincrement column, in schema order".
 - `insertInto` and `update` convert values to the column's type.
 
-`WHERE` syntax:
+### `WHERE` syntax
 
-- Conditions are `column<op>value`, separated by commas. All conditions must be true (AND).
+- Conditions are `column<op>value`, combined with `AND`, `OR`, `NOT` and brackets: `credit > 10 OR (city = 'Rome' AND NOT name LIKE 'C%')`. A comma means `AND`, so `a=1, b=2` is `a=1 AND b=2`.
+- `NOT` binds tightest, then `AND` (and commas), then `OR`.
+- The words `AND`, `OR` and `NOT`, and brackets, are operators outside quotes. Put a value in quotes if it contains them.
 - Operators are `=`, `<>` (or `!=`), `<`, `>`, `<=`, `>=`, `LIKE` and `NOT LIKE`. Write `LIKE` with spaces around it: `name LIKE 'A%'`.
 - On `int` and `float` columns, comparisons use the numeric value, so `credit=4.90` matches `4.9`. Empty values count as `0`.
 - On text columns, comparisons use the text and are case-sensitive, so `city<'P'` finds cities that sort before `P`.
@@ -235,8 +248,8 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 ## Known issues
 
 - **`SELECT` has no joins, `GROUP BY`, `DISTINCT`, or aggregates other than `COUNT(*)`.**
-- **The command prompt reads one line per command.** No multi-line commands, history or line editing.
-- **`WHERE` is limited.** No `OR`, parentheses, `IN`, `BETWEEN` or `IS NULL`.
+- **The command prompt is basic.** Commands can only span lines while a quote or bracket is open or a line ends with a comma. There's no history or line editing.
+- **`WHERE` is limited.** No `IN`, `BETWEEN` or `IS NULL`.
 - **No rollback, locking or crash safety.** Each save rewrites the whole file.
 - **Performance.** Every read and write searches the whole INI text, so speed drops quickly past a few thousand rows.
 

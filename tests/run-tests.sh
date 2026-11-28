@@ -35,9 +35,14 @@ rm -f prompt-demo.ini
 # the prompt waits for input until EXIT; perl's alarm stops it if it hangs
 out="$(perl -e 'alarm 10; exec @ARGV' "$BIN/QBSQL" <<'SQL'
 CREATE DATABASE prompt-demo
-CREATE TABLE Pets (id INT PRIMARY KEY AUTOINCREMENT, name TEXT, kind TEXT)
-INSERT INTO Pets (name, kind) VALUES ('Rex', 'dog'), ('Tom', 'cat')
-SELECT * FROM Pets WHERE kind = 'cat'
+CREATE TABLE Pets (
+    id INT PRIMARY KEY AUTOINCREMENT,
+    name TEXT,
+    kind TEXT
+)
+INSERT INTO Pets (name, kind) VALUES ('Rex', 'dog'),
+    ('Tom', 'cat')
+SELECT * FROM Pets WHERE kind = 'cat' OR name = 'Nobody'
 EXIT
 SQL
 )" && code=0 || code=$?
@@ -48,6 +53,8 @@ expect() { # expect <description> <condition result>
 }
 expect "exits on EXIT" "$code"
 echo "$out" | grep -q "^2  | Tom  | cat" && r=0 || r=1; expect "SELECT output" $r
+echo "$out" | grep -q "3 columns defined" && r=0 || r=1; expect "multi-line CREATE TABLE" $r
+echo "$out" | grep -q "2 records inserted" && r=0 || r=1; expect "multi-line INSERT" $r
 [ -f prompt-demo.ini ] && r=0 || r=1; expect "database saved" $r
 rm -f prompt-demo.ini
 exit $fail

@@ -146,6 +146,43 @@ same "word 'like' rows", "0", num$(QBSQL_ResultRows)
 ok "LIKE without column refused", NOT selectFrom("Customers", "name", "LIKE 'a'")
 ok "LIKE on unknown column refused", NOT selectFrom("Customers", "name", "nope LIKE 'a'")
 
+PRINT "AND, OR, NOT, brackets"
+ok "OR", selectFrom("Customers", "name", "credit > 10 OR name = 'Bob'")
+same "OR rows", "Bob|Cid", resultRows$
+ok "or in lower case", selectFrom("Customers", "name", "name='Bob' or credit>10")
+same "or rows", "Bob|Cid", resultRows$
+ok "comma binds tighter than OR", selectFrom("Customers", "name", "name='X' OR name='Y', credit>=0")
+same "comma precedence rows", "X|Y", resultRows$
+ok "AND binds tighter than OR", selectFrom("Customers", "name", "name='Annab' OR name='Bob' AND credit > 4")
+same "AND precedence rows", "Annab|Bob", resultRows$
+ok "brackets", selectFrom("Customers", "name", "(name='Annab' OR name='Bob') AND credit > 4")
+same "bracket rows", "Bob", resultRows$
+ok "nested brackets", selectFrom("Customers", "name", "((credit>=10))")
+same "nested bracket rows", "Cid", resultRows$
+ok "NOT", selectFrom("Customers", "name", "NOT city LIKE '%o%'")
+same "NOT rows", "Annab|Bob|X|Y", resultRows$
+ok "NOT with brackets", selectFrom("Customers", "name", "NOT (credit > 3 OR city = '')")
+same "NOT bracket rows", "Annab|Dee", resultRows$
+ok "NOT LIKE and NOT", selectFrom("Customers", "name", "name NOT LIKE '%b' AND NOT name = 'X'")
+same "NOT LIKE and NOT rows", "Cid|Y|Dee", resultRows$
+ok "OR with escaped comma", selectFrom("Customers", "name", "city='Oslo\, NO' OR city='Rome'")
+same "escaped comma OR rows", "Cid|Dee", resultRows$
+ok "OR and brackets inside quotes", selectFrom("Customers", "name", "city = 'a OR (b'")
+same "quoted OR rows", "0", num$(QBSQL_ResultRows)
+ok "column names containing or/and/not", createTable("Words", "orders int, android text, notes text")
+ok "insert words", insertInto("Words", "", "1, 'x', 'n'; 2, 'y', 'm'")
+ok "words are not operators", selectFrom("Words", "android", "orders=2 or notes='n'")
+same "word rows", "x|y", resultRows$
+ok "drop words table", dropTable("Words")
+ok "dangling OR refused", NOT selectFrom("Customers", "name", "name='Bob' OR")
+ok "leading OR refused", NOT selectFrom("Customers", "name", "OR name='Bob'")
+ok "unclosed bracket refused", NOT selectFrom("Customers", "name", "(name='Bob'")
+ok "extra bracket refused", NOT selectFrom("Customers", "name", "name='Bob')")
+ok "empty brackets refused", NOT selectFrom("Customers", "name", "()")
+ok "double AND refused", NOT selectFrom("Customers", "name", "name='Bob' AND AND credit>1")
+ok "NOT alone refused", NOT selectFrom("Customers", "name", "NOT")
+ok "bad condition inside OR refused", NOT selectFrom("Customers", "name", "name='Bob' OR nope=1")
+
 PRINT "ORDER BY, LIMIT, COUNT(*)"
 ok "order by number DESC", selectRows("Customers", "name", "", "credit DESC", 0, -1)
 same "numeric order, stable for ties", "Cid|Bob|Annab|Dee|X|Y", resultRows$
@@ -235,6 +272,11 @@ ok "one key for many rows refused", NOT update("Codes", "code='zzz'", "n>0")
 ok "key update matching nothing", update("Codes", "code='zzz'", "code='nope'")
 ok "empty key in update refused", NOT update("Codes", "code=''", "code='new'")
 ok "non-key update on many rows", update("Codes", "n=0", "")
+ok "update with OR", update("Codes", "n=5", "code='abc' OR code='ABC'")
+ok "OR update applied", selectFrom("Codes", "code", "n=5")
+same "OR updated rows", "abc|ABC", resultRows$
+ok "delete with NOT", deleteFrom("Codes", "NOT n=5")
+same "NOT deleted rows", "2", num$(recordCount("Codes"))
 ok "int key table", createTable("Nums", "k primary:int, v text")
 ok "int keys", insertInto("Nums", "", "1, 'a'; 2.7, 'b'")
 same "int key converted", "2", row$("Nums", 2, "k")
@@ -277,6 +319,18 @@ r = selectFrom("Products", "sku, title, price", "")
 QBSQL_verbose = 0
 IniClose
 
+PRINT "QBSQL_IsComplete"
+ok "plain line", QBSQL_IsComplete("SELECT * FROM T")
+ok "open bracket", NOT QBSQL_IsComplete("CREATE TABLE T (a INT,")
+ok "open bracket, no comma", NOT QBSQL_IsComplete("CREATE TABLE T (")
+ok "closed bracket", QBSQL_IsComplete("CREATE TABLE T (a INT, b TEXT)")
+ok "open quote", NOT QBSQL_IsComplete("INSERT INTO T VALUES ('it''s")
+ok "closed quote with ''", QBSQL_IsComplete("INSERT INTO T VALUES ('it''s')")
+ok "bracket inside quotes", QBSQL_IsComplete("SELECT * FROM T WHERE a = '('")
+ok "trailing comma", NOT QBSQL_IsComplete("INSERT INTO T VALUES (1), ")
+ok "comma inside quotes at the end", NOT QBSQL_IsComplete("SELECT * FROM T WHERE a = ',")
+ok "extra closing bracket runs", QBSQL_IsComplete("SELECT )")
+
 PRINT "QBSQL_Execute"
 ok "unknown command", NOT QBSQL_Execute("FROB things")
 ok "empty command", QBSQL_Execute("  ")
@@ -304,7 +358,11 @@ ok "select *", QBSQL_Execute("select * from People")
 same "select * rows", "4", num$(QBSQL_ResultRows)
 ok "value containing AND", QBSQL_Execute("SELECT name FROM People WHERE city = 'Paris, FR' AND name='Bob'")
 same "AND inside quotes ignored", "Bob", resultRows$
-ok "OR refused", NOT QBSQL_Execute("SELECT * FROM People WHERE age > 30 OR age < 20")
+ok "prompt OR", QBSQL_Execute("SELECT name FROM People WHERE age > 40 OR city LIKE 'Paris%'")
+same "prompt OR rows", "Bob|Cid", resultRows$
+ok "prompt brackets and NOT", QBSQL_Execute("SELECT name FROM People WHERE (age < 20 OR age > 40) AND NOT name = 'Cid' ORDER BY name")
+same "prompt bracket rows", "Dee", resultRows$
+ok "prompt bad brackets refused", NOT QBSQL_Execute("SELECT name FROM People WHERE (age < 20")
 ok "prompt >=", QBSQL_Execute("SELECT name FROM People WHERE age >= 34")
 same "prompt >= rows", "Ann|Cid", resultRows$
 ok "prompt <=", QBSQL_Execute("SELECT name FROM People WHERE age <= 27;")

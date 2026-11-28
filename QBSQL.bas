@@ -5,6 +5,8 @@
 'Usage: QBSQL [database]
 'Type HELP at the prompt for the list of commands. Input can also be piped
 'in from a file; end it with EXIT, or the prompt keeps waiting for more.
+'A command continues on the next line while a quote or bracket is open,
+'or when the line ends with a comma.
 $CONSOLE:ONLY
 
 '$include:'qbsql.bi'
@@ -23,6 +25,12 @@ DO
             result = commit
             SYSTEM
     END SELECT
+    'keep reading while the command is unfinished
+    DO WHILE NOT QBSQL_IsComplete(c$)
+        PRINT "   ...> ";
+        LINE INPUT more$
+        c$ = c$ + " " + more$
+    LOOP
     result = QBSQL_Execute(c$)
 nextCommand:
 LOOP
