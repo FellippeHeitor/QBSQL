@@ -140,7 +140,6 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 
 - **No `SELECT`.** Data can be written but not queried.
 - **The command prompt is incomplete.** It handles `LOAD` and `EXIT` only. It uses `INPUT`, which splits lines on commas, so it should use `LINE INPUT`.
-- **`Replace$` won't compile.** It contains `EXIT SUB` instead of `EXIT FUNCTION`.
 - **`WHERE` is limited.** No `OR`, parentheses, `>=`, `<=` or `LIKE`. Too many conditions can exceed the array size, which is set to the column count.
 - **Ghost rows after `pack`.** Later `UPDATE` or `DELETE` commands can match purged row IDs and write those sections back.
 - **Reserved column name.** A column called `state` clashes with the row's deleted flag.
