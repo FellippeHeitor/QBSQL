@@ -10,7 +10,7 @@ A small database manager for [QB64](https://qb64.com), loosely modelled on SQL a
 ## Requirements
 
 - QB64
-- INI-Manager v2.0 checked out **next to** this repository. QBSQL includes it with a relative path:
+- INI-Manager v2.0 checked out **next to** this repository. QBSQL includes it with a relative path. Versions without the section index (added after v2.0) work too, but get slow past a few hundred rows.
 
   ```
   parent/
@@ -54,7 +54,7 @@ qbsql> EXIT
 | `UPDATE t SET col = v[, col = v] [WHERE ...]` | |
 | `DELETE FROM t [WHERE ...]` | |
 | `PACK` | Permanently removes deleted rows and tables. |
-| `COMMIT` | Saves changes. The prompt saves after every change anyway. |
+| `COMMIT` | Saves changes. The prompt saves after every command anyway. |
 | `HELP`, `EXIT` (or `QUIT`) | `EXIT` saves and leaves. |
 
 Keywords aren't case-sensitive, and a trailing `;` is ignored. `WHERE` conditions can be combined with `AND`, `OR`, `NOT` and brackets (see [`WHERE` syntax](#where-syntax)). Put text values in single quotes; inside them, commas, semicolons and keywords are taken literally, and `''` stands for a quote.
@@ -72,7 +72,7 @@ Any other line runs as soon as you press Enter, so `SELECT name` followed by `FR
 
 You can also pipe a script in: `QBSQL < script.sql`. End the script with `EXIT`, or the prompt keeps waiting for input. A quote left open swallows the lines after it, including `EXIT`.
 
-Programs can run the same commands with `QBSQL_Execute("SELECT ...")`, which returns `-1` on success.
+Programs can run the same commands with `QBSQL_Execute("SELECT ...")`, which returns `-1` on success. With autocommit on (the default), it saves the database once, when the command finishes. After `QBSQL_Initialize`, changes stay in memory until `commit`.
 
 ## Using QBSQL in your program
 
@@ -129,7 +129,7 @@ They also run the compiled prompt with a short piped script.
 | `createDatabase(name$, option$)` | Creates `name.ini`. An existing database is overwritten unless `option$ = "IF NOT EXISTS"`. |
 | `loadDatabase(name$, tableCount$)` | Opens an existing database and returns its table count in `tableCount$`. |
 | `dropDatabase(name$, option$)` | Deletes the database file. |
-| `backupDatabase(name$, destination$)` | Copies the database file byte for byte to `destination$`. |
+| `backupDatabase(name$, destination$)` | Saves pending changes, then copies the database file byte for byte to `destination$`. |
 | `commit` | Writes pending changes to disk. Autocommit stays as it was. |
 | `QBSQL_Initialize` | Turns off INI-Manager's autocommit so changes stay in memory until `commit`. |
 | `pack` | Permanently removes rows and tables marked as deleted. |
@@ -251,7 +251,7 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 - **The command prompt is basic.** Commands can only span lines while a quote or bracket is open or a line ends with a comma. There's no history or line editing.
 - **`WHERE` is limited.** No `IN`, `BETWEEN` or `IS NULL`.
 - **No rollback, locking or crash safety.** Each save rewrites the whole file.
-- **Performance.** Every read and write searches the whole INI text, so speed drops quickly past a few thousand rows.
+- **Performance.** Reads are fast, but every write copies the whole database text in memory, so large inserts slow down as the file grows. On a recent Mac, with a four-column table: inserting 5,000 rows takes about 1.3 s and 10,000 rows about 5 s; a `SELECT ... WHERE` over 10,000 rows takes about 0.3 s. Without `QBSQL_Initialize`, each library call (not each command) saves the whole file, which is much slower for many small calls.
 
 ## License and author
 

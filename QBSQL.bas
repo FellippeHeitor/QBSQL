@@ -13,6 +13,7 @@ $CONSOLE:ONLY
 
 ON ERROR GOTO promptError
 QBSQL_verbose = -1
+QBSQL_Initialize 'keep changes in memory while a command runs; saved after each one below
 
 PRINT "QBSQL - type HELP for the list of commands, EXIT to quit."
 IF LEN(COMMAND$) THEN result = QBSQL_Execute("USE " + COMMAND$)
@@ -33,6 +34,10 @@ DO
     LOOP
     result = QBSQL_Execute(c$)
 nextCommand:
+    IF NOT commit THEN
+        'no database open, or saving failed
+        IF IniCurrentFile$ <> "" THEN PRINT "Could not save the database."
+    END IF
 LOOP
 
 promptError:

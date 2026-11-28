@@ -399,9 +399,10 @@ FUNCTION insertInto%% (this$, columns$, values$)
     'VALUES ('Cardinal', 'Tom B. Erichsen', 'Skagen 21', 'Stavanger', '4006', 'Norway');
 
     SHARED IniCurrentFile$
-    DIM index$, thisTable$, arg$, thisArg$, record$, newId$, autoValue$, keyName$, v$
+    DIM index$, thisTable$, arg$, thisArg$, record$, newId$, keyName$, v$
     DIM columnCount AS LONG, totalColumns AS LONG, col AS LONG, i AS LONG
     DIM totalRecords AS LONG, keyCol AS LONG, keyPos AS LONG, totalKeys AS LONG
+    DIM lastId AS LONG, liveCount AS LONG
 
     IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
@@ -504,24 +505,33 @@ FUNCTION insertInto%% (this$, columns$, values$)
         END IF
     LOOP WHILE LEN(arg$)
 
-    'insert records
+    'insert records; the table's counters are kept here and written once at the end
+    REDIM autoValue(1 TO columnCount) AS LONG, autoName$(1 TO columnCount), isAuto(1 TO columnCount) AS _BYTE
+    FOR col = 1 TO columnCount
+        IF isAutoincrement(thisTable$, col) THEN
+            isAuto(col) = -1
+            autoValue(col) = VAL(ReadSetting("", thisTable$, columnKey$(col, "autoincrement")))
+            autoName$(col) = ReadSetting("", thisTable$, columnKey$(col, "name"))
+        END IF
+    NEXT
+    lastId = VAL(ReadSetting("", thisTable$, "recordindex"))
+    liveCount = VAL(ReadSetting("", thisTable$, "recordcount"))
+
     arg$ = values$
     DO
         record$ = nextItem$(arg$, ";")
         IF LEN(record$) = 0 THEN _CONTINUE
 
         totalRecords = totalRecords + 1
-        newId$ = LTRIM$(STR$(VAL(ReadSetting("", thisTable$, "recordindex")) + 1))
-        WriteSetting "", thisTable$, "recordindex", newId$
-        WriteSetting "", thisTable$, "recordcount", STR$(VAL(ReadSetting("", thisTable$, "recordcount")) + 1)
+        lastId = lastId + 1
+        newId$ = LTRIM$(STR$(lastId))
         WriteSetting "", thisTable$ + "-" + newId$, "state", "active"
 
         'fill in autoincrement columns
         FOR col = 1 TO columnCount
-            IF isAutoincrement(thisTable$, col) THEN
-                autoValue$ = LTRIM$(STR$(VAL(ReadSetting("", thisTable$, columnKey$(col, "autoincrement"))) + 1))
-                WriteSetting "", thisTable$, columnKey$(col, "autoincrement"), autoValue$
-                WriteSetting "", thisTable$ + "-" + newId$, ReadSetting("", thisTable$, columnKey$(col, "name")), autoValue$
+            IF isAuto(col) THEN
+                autoValue(col) = autoValue(col) + 1
+                WriteSetting "", thisTable$ + "-" + newId$, autoName$(col), LTRIM$(STR$(autoValue(col)))
             END IF
         NEXT
 
@@ -532,6 +542,12 @@ FUNCTION insertInto%% (this$, columns$, values$)
             WriteSetting "", thisTable$ + "-" + newId$, columnName$(i), validateValue(valueOf$(thisArg$), columnType$(i))
         LOOP WHILE LEN(record$)
     LOOP WHILE LEN(arg$)
+
+    WriteSetting "", thisTable$, "recordindex", LTRIM$(STR$(lastId))
+    WriteSetting "", thisTable$, "recordcount", STR$(liveCount + totalRecords)
+    FOR col = 1 TO columnCount
+        IF isAuto(col) THEN WriteSetting "", thisTable$, columnKey$(col, "autoincrement"), LTRIM$(STR$(autoValue(col)))
+    NEXT
 
     insertInto%% = -1
     IF QBSQL_verbose THEN PRINT plural$(totalRecords, "record"); " inserted."
@@ -880,7 +896,16 @@ FUNCTION dropDatabase%% (this$, arg$)
 END FUNCTION
 
 FUNCTION backupDatabase%% (this$, arg$)
+    SHARED IniCurrentFile$
     fileName$ = toFile(this$)
+
+    'save pending changes (QBSQL_Initialize) first, so the copy is up to date
+    IF IniCurrentFile$ <> "" THEN
+        IF NOT commit THEN
+            IF QBSQL_verbose THEN PRINT "Could not save the database before the backup."
+            EXIT FUNCTION
+        END IF
+    END IF
 
     IF _FILEEXISTS(fileName$) = 0 THEN
         IF QBSQL_verbose THEN PRINT "Database '" + this$ + "' does not exist."
@@ -916,6 +941,27 @@ END FUNCTION
 FUNCTION QBSQL_Execute%% (text$)
     'Runs one SQL-like command, such as SELECT name FROM Customers WHERE id=1.
     'Type HELP at the prompt (or see README.md) for the full list.
+    'With autocommit on (the default), the changes a command makes are saved
+    'once, when it finishes, instead of after every single write.
+    SHARED IniDisableAutoCommit, IniCurrentFile$
+    DIM previous, result AS _BYTE
+
+    previous = IniDisableAutoCommit
+    IniDisableAutoCommit = -1
+    result = runCommand(text$)
+    IniDisableAutoCommit = previous
+    IF previous = 0 AND IniCurrentFile$ <> "" THEN
+        IF NOT commit THEN
+            IF QBSQL_verbose THEN PRINT "Could not save the database."
+            result = 0
+        END IF
+    END IF
+    QBSQL_Execute%% = result
+END FUNCTION
+
+FUNCTION runCommand%% (text$)
+    'Runs one SQL-like command, such as SELECT name FROM Customers WHERE id=1.
+    'Type HELP at the prompt (or see README.md) for the full list.
     SHARED IniCurrentFile$
     DIM cmd$, u$, arg$, table$, columns$, values$, where$, set$, option$, orderBy$
     DIM f AS LONG, w AS LONG, s AS LONG, v AS LONG, p AS LONG, success AS _BYTE
@@ -925,7 +971,7 @@ FUNCTION QBSQL_Execute%% (text$)
     DO WHILE RIGHT$(cmd$, 1) = ";"
         cmd$ = trimmed$(LEFT$(cmd$, LEN(cmd$) - 1))
     LOOP
-    IF cmd$ = "" THEN QBSQL_Execute%% = -1: EXIT FUNCTION
+    IF cmd$ = "" THEN runCommand%% = -1: EXIT FUNCTION
     u$ = UCASE$(cmd$)
 
     SELECT CASE -1
@@ -955,7 +1001,7 @@ FUNCTION QBSQL_Execute%% (text$)
             IF l THEN
                 IF NOT limitClause(between$(cmd$, l + 5, 0), limit, offset) THEN EXIT FUNCTION
             END IF
-            QBSQL_Execute%% = selectRows(nameOf$(table$), columns$, where$, orderBy$, offset, limit)
+            runCommand%% = selectRows(nameOf$(table$), columns$, where$, orderBy$, offset, limit)
 
         CASE startsWith(u$, "INSERT INTO")
             v = findKeyword(cmd$, "VALUES", 1)
@@ -971,7 +1017,7 @@ FUNCTION QBSQL_Execute%% (text$)
                 table$ = arg$
             END IF
             IF NOT valueTuples(MID$(cmd$, v + 6), values$) THEN EXIT FUNCTION
-            QBSQL_Execute%% = insertInto(nameOf$(table$), columns$, values$)
+            runCommand%% = insertInto(nameOf$(table$), columns$, values$)
 
         CASE startsWith(u$, "UPDATE")
             s = findKeyword(cmd$, "SET", 1)
@@ -980,13 +1026,13 @@ FUNCTION QBSQL_Execute%% (text$)
             w = findKeyword(cmd$, "WHERE", s)
             set$ = escapeQuoted$(between$(cmd$, s + 3, w))
             IF w THEN IF NOT whereClause(MID$(cmd$, w + 5), where$) THEN EXIT FUNCTION
-            QBSQL_Execute%% = update(nameOf$(table$), set$, where$)
+            runCommand%% = update(nameOf$(table$), set$, where$)
 
         CASE startsWith(u$, "DELETE FROM")
             w = findKeyword(cmd$, "WHERE", 1)
             table$ = between$(cmd$, 12, w)
             IF w THEN IF NOT whereClause(MID$(cmd$, w + 5), where$) THEN EXIT FUNCTION
-            QBSQL_Execute%% = deleteFrom(nameOf$(table$), where$)
+            runCommand%% = deleteFrom(nameOf$(table$), where$)
 
         CASE startsWith(u$, "CREATE TABLE")
             arg$ = trimmed$(MID$(cmd$, 13))
@@ -999,10 +1045,10 @@ FUNCTION QBSQL_Execute%% (text$)
             table$ = nameOf$(LEFT$(arg$, p - 1))
             IF option$ <> "" AND tableExists(table$, values$) THEN
                 IF QBSQL_verbose THEN PRINT "Table '" + table$ + "' already exists."
-                QBSQL_Execute%% = -1
+                runCommand%% = -1
                 EXIT FUNCTION
             END IF
-            QBSQL_Execute%% = createTable(table$, columnDefinitions$(MID$(arg$, p + 1, LEN(arg$) - p - 1)))
+            runCommand%% = createTable(table$, columnDefinitions$(MID$(arg$, p + 1, LEN(arg$) - p - 1)))
 
         CASE startsWith(u$, "CREATE DATABASE")
             arg$ = trimmed$(MID$(cmd$, 16))
@@ -1013,16 +1059,16 @@ FUNCTION QBSQL_Execute%% (text$)
                 IF IniCurrentFile$ = toFile(nameOf$(arg$)) THEN
                     'already open
                     IF QBSQL_verbose THEN PRINT "Database already exists."
-                    QBSQL_Execute%% = -1
+                    runCommand%% = -1
                     EXIT FUNCTION
                 ELSEIF _FILEEXISTS(toFile(nameOf$(arg$))) THEN
                     'already there: open it, as USE would
                     IF QBSQL_verbose THEN PRINT "Database already exists."
-                    QBSQL_Execute%% = loadDatabase(nameOf$(arg$), values$)
+                    runCommand%% = loadDatabase(nameOf$(arg$), values$)
                     EXIT FUNCTION
                 END IF
             END IF
-            QBSQL_Execute%% = createDatabase(nameOf$(arg$), option$)
+            runCommand%% = createDatabase(nameOf$(arg$), option$)
 
         CASE startsWith(u$, "USE"), startsWith(u$, "LOAD")
             arg$ = nameOf$(MID$(cmd$, INSTR(cmd$, " ") + 1))
@@ -1033,47 +1079,47 @@ FUNCTION QBSQL_Execute%% (text$)
             ELSE
                 IF QBSQL_verbose THEN PRINT "Database '" + arg$ + "' not found."
             END IF
-            QBSQL_Execute%% = success
+            runCommand%% = success
 
         CASE startsWith(u$, "DROP DATABASE")
             arg$ = nameOf$(MID$(cmd$, 14))
             IF arg$ = "" THEN syntaxError "DROP DATABASE name": EXIT FUNCTION
-            QBSQL_Execute%% = dropDatabase(arg$, "")
+            runCommand%% = dropDatabase(arg$, "")
 
         CASE startsWith(u$, "DROP TABLE")
-            QBSQL_Execute%% = dropTable(nameOf$(MID$(cmd$, 11)))
+            runCommand%% = dropTable(nameOf$(MID$(cmd$, 11)))
 
         CASE startsWith(u$, "TRUNCATE")
             arg$ = trimmed$(MID$(cmd$, 9))
             IF startsWith(UCASE$(arg$), "TABLE") THEN arg$ = MID$(arg$, 6)
-            QBSQL_Execute%% = truncateTable(nameOf$(arg$))
+            runCommand%% = truncateTable(nameOf$(arg$))
 
         CASE startsWith(u$, "BACKUP")
             arg$ = trimmed$(MID$(cmd$, 7))
             IF startsWith(UCASE$(arg$), "DATABASE") THEN arg$ = MID$(arg$, 9)
             p = findKeyword(arg$, "TO", 1)
             IF p = 0 THEN syntaxError "BACKUP DATABASE name TO file": EXIT FUNCTION
-            QBSQL_Execute%% = backupDatabase(nameOf$(LEFT$(arg$, p - 1)), nameOf$(MID$(arg$, p + 2)))
+            runCommand%% = backupDatabase(nameOf$(LEFT$(arg$, p - 1)), nameOf$(MID$(arg$, p + 2)))
 
         CASE u$ = "PACK"
-            QBSQL_Execute%% = pack
+            runCommand%% = pack
 
         CASE u$ = "COMMIT"
             success = commit
             IF QBSQL_verbose THEN
                 IF success THEN PRINT "Changes saved." ELSE PRINT "Nothing to commit; no database loaded."
             END IF
-            QBSQL_Execute%% = success
+            runCommand%% = success
 
         CASE u$ = "TABLES", u$ = "SHOW TABLES"
-            QBSQL_Execute%% = showTables
+            runCommand%% = showTables
 
         CASE startsWith(u$, "DESCRIBE"), startsWith(u$, "DESC")
-            QBSQL_Execute%% = describeTable(nameOf$(MID$(cmd$, INSTR(cmd$ + " ", " ") + 1)))
+            runCommand%% = describeTable(nameOf$(MID$(cmd$, INSTR(cmd$ + " ", " ") + 1)))
 
         CASE u$ = "HELP", u$ = "?"
             showHelp
-            QBSQL_Execute%% = -1
+            runCommand%% = -1
 
         CASE ELSE
             IF QBSQL_verbose THEN PRINT "Unknown command. Type HELP for a list of commands."

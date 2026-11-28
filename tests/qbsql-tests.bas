@@ -350,6 +350,17 @@ ok "insert all columns", QBSQL_Execute("insert into People values ('Dee', 'O''Ha
 same "semicolon and '' inside quotes", "O'Hare; IL", row$("People", 4, "city")
 ok "insert without brackets", QBSQL_Execute("INSERT INTO Notes VALUES 'select from where'")
 same "keywords inside quotes", "select from where", row$("Notes", 1, "body")
+IniDisableAutoCommit = 0 'autocommit on, as by default
+ok "insert with autocommit on", QBSQL_Execute("INSERT INTO Notes VALUES 'saved'")
+ok "autocommit still on after Execute", IniDisableAutoCommit = 0
+ok "Execute saved the command", fileContains("prompt-test.ini", "body=saved")
+QBSQL_Initialize
+ok "insert with autocommit off", QBSQL_Execute("INSERT INTO Notes VALUES 'pending'")
+ok "autocommit still off after Execute", IniDisableAutoCommit <> 0
+ok "not saved with autocommit off", NOT fileContains("prompt-test.ini", "body=pending")
+ok "backup with pending changes", QBSQL_Execute("BACKUP DATABASE prompt-test TO pending-copy.ini")
+ok "backup includes pending changes", fileContains("pending-copy.ini", "body=pending")
+KILL "pending-copy.ini"
 ok "bad VALUES", NOT QBSQL_Execute("INSERT INTO People VALUES ('a', 'b', 1) junk")
 ok "unclosed bracket", NOT QBSQL_Execute("INSERT INTO People VALUES ('a', 'b', 1")
 ok "select with AND", QBSQL_Execute("SELECT name, age FROM People WHERE age > 20 AND city <> 'Rome'")
@@ -498,6 +509,17 @@ FUNCTION sortedPairs$
         line$ = line$ + QBSQL_Result$(best, 1) + "=" + QBSQL_Result$(best, 2)
     LOOP
     sortedPairs$ = line$
+END FUNCTION
+
+FUNCTION fileContains%% (file$, text$)
+    DIM f AS LONG, a$
+    IF NOT _FILEEXISTS(file$) THEN EXIT FUNCTION
+    f = FREEFILE
+    OPEN file$ FOR BINARY AS #f
+    a$ = SPACE$(LOF(f))
+    GET #f, 1, a$
+    CLOSE #f
+    fileContains%% = INSTR(a$, text$) > 0
 END FUNCTION
 
 FUNCTION tableId$ (table$)
