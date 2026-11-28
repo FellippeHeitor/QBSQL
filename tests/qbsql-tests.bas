@@ -17,6 +17,7 @@ ok "deleteFrom", NOT deleteFrom("T", "")
 ok "truncateTable", NOT truncateTable("T")
 ok "dropTable", NOT dropTable("T")
 ok "pack", NOT pack
+ok "selectFrom", NOT selectFrom("T", "", "")
 ok "recordCount", recordCount("T") = 0
 ok "commit", NOT commit
 ok "loadDatabase of missing file", NOT loadDatabase("no-such-db", count$)
@@ -74,11 +75,36 @@ ok "autoincrement column refused", NOT update("Customers", "id=5", "")
 ok "unknown WHERE column refused", NOT update("Customers", "city='x'", "nope=1")
 ok "missing operator refused", NOT update("Customers", "city='x'", "name")
 
+PRINT "selectFrom"
+ok "select *", selectFrom("Customers", "*", "")
+same "all rows", "6", num$(QBSQL_ResultRows)
+same "all columns", "4", num$(QBSQL_ResultColumns)
+same "header", "id,name,city,credit", resultRow$(0)
+same "first row", "1,Annab,Frankfurt,3", resultRow$(1)
+same "row without some values", "4,X,,", resultRow$(4)
+same "row id", "6", num$(QBSQL_ResultId&(6))
+ok "empty column list = all columns", selectFrom("Customers", "", "")
+same "empty list columns", "4", num$(QBSQL_ResultColumns)
+ok "chosen columns, in chosen order", selectFrom("Customers", "credit, name", "credit>4")
+same "chosen header", "credit,name", resultRow$(0)
+same "matching rows", "2", num$(QBSQL_ResultRows)
+same "matching row 1", "4.9,Bob", resultRow$(1)
+same "matching row 2", "10.5,Cid", resultRow$(2)
+ok "no matches is not an error", selectFrom("Customers", "name", "city='Nowhere'")
+same "no rows", "0", num$(QBSQL_ResultRows)
+same "header without rows", "name", resultRow$(0)
+ok "unknown column refused", NOT selectFrom("Customers", "name,nope", "")
+same "failed select clears result", "0", num$(QBSQL_ResultColumns)
+ok "unknown table refused", NOT selectFrom("Nope", "", "")
+ok "bad WHERE refused", NOT selectFrom("Customers", "", "nope=1")
+
 PRINT "deleteFrom"
 'Annab (3, Frankfurt), Bob (4.9, Paris), X, Y (no credit = 0) and Dee (2, Oslo) match
 ok "AND of < and <>", deleteFrom("Customers", "credit<5, city<>'Rome'")
 same "record count decreased", "1", LTRIM$(STR$(recordCount("Customers")))
 same "survivor", "active", row$("Customers", 3, "state")
+ok "select skips deleted rows", selectFrom("Customers", "name", "")
+same "only survivor selected", "Cid/1", resultRow$(1) + "/" + num$(QBSQL_ResultRows)
 ok "<> compares the value, not '>value'", deleteFrom("Customers", "city<>'Rome'")
 same "nothing else deleted", "1", LTRIM$(STR$(recordCount("Customers")))
 
@@ -92,6 +118,8 @@ same "survivor updated", "99", row$("Customers", 3, "credit")
 ok "delete everything", deleteFrom("Customers", "")
 ok "delete doesn't recreate purged records", NOT sectionExists("table-1-2")
 same "record count zero", "0", LTRIM$(STR$(recordCount("Customers")))
+ok "select after pack", selectFrom("Customers", "", "")
+same "select returns no purged rows", "0", num$(QBSQL_ResultRows)
 
 PRINT "tables"
 ok "truncate", truncateTable("Customers")
@@ -118,6 +146,25 @@ ok "uncommitted change", createTable("Pending", "a text")
 ok "drop database", dropDatabase(DB, "")
 ok "file gone after drop", NOT _FILEEXISTS(DB + ".ini")
 
+PRINT "sample database (kept as sample.ini)"
+IF _FILEEXISTS("sample.ini") THEN KILL "sample.ini"
+ok "create", createDatabase("sample", "")
+ok "Customers", createTable("Customers", "id primary:autoincrement:int, name text(20), city text, credit float")
+ok "Products", createTable("Products", "sku primary:text(8), title text, price float, stock int")
+ok "insert customers", insertInto("Customers", "name, city, credit", "'Ann Lee', 'Berlin', 120.5; 'Bob Diaz', 'Paris', 0; 'Cid Moreau', 'Rome', 42; 'Dee Okafor', 'Oslo\, NO', 7.25")
+ok "insert products", insertInto("Products", "", "'A-100', 'Desk lamp', 24.9, 12; 'B-200', 'Notebook', 3.5, 140; 'C-300', 'Stapler', 8, 0")
+ok "update", update("Customers", "credit = 15", "name = 'Bob Diaz'")
+ok "delete (marked, not packed)", deleteFrom("Products", "stock<1")
+ok "commit", commit
+ok "select", selectFrom("Customers", "name, credit", "credit>10")
+same "selected", "Ann Lee=120.5;Cid Moreau=42;Bob Diaz=15", sortedPairs$
+QBSQL_verbose = -1
+PRINT
+r = selectFrom("Customers", "*", "")
+r = selectFrom("Products", "sku, title, price", "")
+QBSQL_verbose = 0
+IniClose
+
 PRINT
 PRINT passed; "passed,"; failed; "failed"
 IF failed THEN SYSTEM 1
@@ -142,6 +189,43 @@ SUB same (description$, expected$, actual$)
         PRINT "  FAIL: "; description$; " (expected '"; expected$; "', got '"; actual$; "')"
     END IF
 END SUB
+
+FUNCTION num$ (value AS LONG)
+    num$ = LTRIM$(STR$(value))
+END FUNCTION
+
+FUNCTION resultRow$ (r AS LONG)
+    'one row of the last selectFrom, comma-separated
+    DIM c AS LONG, line$
+    FOR c = 1 TO QBSQL_ResultColumns
+        IF c > 1 THEN line$ = line$ + ","
+        line$ = line$ + QBSQL_Result$(r, c)
+    NEXT
+    resultRow$ = line$
+END FUNCTION
+
+FUNCTION sortedPairs$
+    'rows of a two-column result as col1=col2, sorted by col2 numerically, descending
+    DIM r AS LONG, best AS LONG, line$
+    REDIM used(1 TO QBSQL_ResultRows) AS _BYTE
+    DO
+        best = 0
+        FOR r = 1 TO QBSQL_ResultRows
+            IF used(r) = 0 THEN
+                IF best = 0 THEN
+                    best = r
+                ELSEIF VAL(QBSQL_Result$(r, 2)) > VAL(QBSQL_Result$(best, 2)) THEN
+                    best = r
+                END IF
+            END IF
+        NEXT
+        IF best = 0 THEN EXIT DO
+        used(best) = -1
+        IF LEN(line$) THEN line$ = line$ + ";"
+        line$ = line$ + QBSQL_Result$(best, 1) + "=" + QBSQL_Result$(best, 2)
+    LOOP
+    sortedPairs$ = line$
+END FUNCTION
 
 FUNCTION row$ (table$, id AS LONG, column$)
     DIM index$

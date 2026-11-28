@@ -77,6 +77,117 @@ FUNCTION commit%%
     commit%% = (IniCODE = 0)
 END FUNCTION
 
+FUNCTION selectFrom%% (this$, columns$, where$)
+    'SELECT CustomerName, City FROM Customers WHERE Country='Mexico';
+    'Fills QBSQL_Result$ (see qbsql.bi). An empty columns$ or "*" selects every column.
+
+    SHARED IniCurrentFile$
+    DIM index$, thisTable$, arg$, thisArg$
+    DIM columnCount AS LONG, col AS LONG, i AS LONG, r AS LONG, c AS LONG
+    DIM totalColumns AS LONG, totalRows AS LONG, totalConditions AS LONG
+
+    QBSQL_ResultRows = 0
+    QBSQL_ResultColumns = 0
+    REDIM QBSQL_Result$(0, 0), QBSQL_ResultId&(0)
+
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+
+    thisTable$ = "table-" + index$
+    columnCount = VAL(ReadSetting("", thisTable$, "columns"))
+
+    'validate columns$
+    arg$ = trimmed$(columns$)
+    IF arg$ = "" OR arg$ = "*" THEN
+        totalColumns = columnCount
+        REDIM column(1 TO totalColumns) AS LONG
+        FOR i = 1 TO totalColumns
+            column(i) = i
+        NEXT
+    ELSE
+        totalColumns = countItems(arg$, ",")
+        REDIM column(1 TO totalColumns) AS LONG
+        FOR i = 1 TO totalColumns
+            thisArg$ = nextItem$(arg$, ",")
+            column(i) = columnIndex(thisTable$, thisArg$)
+            IF column(i) = 0 THEN
+                IF QBSQL_verbose THEN PRINT "Column '" + thisArg$ + "' does not exist in table '" + this$ + "'."
+                EXIT FUNCTION
+            END IF
+        NEXT
+    END IF
+
+    REDIM condition$(1 TO 1, 1 TO 3)
+    IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
+
+    'find matching rows, in the order they were inserted
+    REDIM rowId(1 TO 100) AS LONG
+    FOR i = 1 TO recordMax(this$)
+        IF rowMatches(rowSection$(thisTable$, i), condition$(), totalConditions) THEN
+            totalRows = totalRows + 1
+            IF totalRows > UBOUND(rowId) THEN REDIM _PRESERVE rowId(1 TO UBOUND(rowId) * 2) AS LONG
+            rowId(totalRows) = i
+        END IF
+    NEXT
+
+    'fill the result set
+    REDIM QBSQL_Result$(0 TO totalRows, 1 TO totalColumns), QBSQL_ResultId&(0 TO totalRows)
+    FOR c = 1 TO totalColumns
+        QBSQL_Result$(0, c) = ReadSetting("", thisTable$, columnKey$(column(c), "name"))
+    NEXT
+    FOR r = 1 TO totalRows
+        QBSQL_ResultId&(r) = rowId(r)
+        FOR c = 1 TO totalColumns
+            QBSQL_Result$(r, c) = ReadSetting("", rowSection$(thisTable$, rowId(r)), QBSQL_Result$(0, c))
+        NEXT
+    NEXT
+    QBSQL_ResultRows = totalRows
+    QBSQL_ResultColumns = totalColumns
+
+    selectFrom%% = -1
+    IF QBSQL_verbose THEN
+        printResult
+        PRINT totalRows; "records selected."
+    END IF
+END FUNCTION
+
+SUB printResult
+    'Prints the last selectFrom result as a table
+    DIM r AS LONG, c AS LONG, line$
+    IF QBSQL_ResultColumns = 0 THEN EXIT SUB
+
+    REDIM w(1 TO QBSQL_ResultColumns) AS LONG
+    FOR c = 1 TO QBSQL_ResultColumns
+        FOR r = 0 TO QBSQL_ResultRows
+            IF LEN(QBSQL_Result$(r, c)) > w(c) THEN w(c) = LEN(QBSQL_Result$(r, c))
+        NEXT
+    NEXT
+
+    FOR r = 0 TO QBSQL_ResultRows
+        line$ = ""
+        FOR c = 1 TO QBSQL_ResultColumns
+            IF c > 1 THEN line$ = line$ + " | "
+            line$ = line$ + QBSQL_Result$(r, c) + SPACE$(w(c) - LEN(QBSQL_Result$(r, c)))
+        NEXT
+        PRINT RTRIM$(line$)
+        IF r = 0 THEN
+            line$ = ""
+            FOR c = 1 TO QBSQL_ResultColumns
+                IF c > 1 THEN line$ = line$ + "-+-"
+                line$ = line$ + STRING$(w(c), "-")
+            NEXT
+            PRINT line$
+        END IF
+    NEXT
+END SUB
+
 FUNCTION deleteFrom%% (this$, where$)
     'DELETE FROM Customers WHERE CustomerName='Alfreds Futterkiste';
 

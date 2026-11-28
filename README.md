@@ -3,9 +3,9 @@
 A small database manager for [QB64](https://qb64.com), loosely modelled on SQL and built on top of the
 [INI-Manager](https://github.com/FellippeHeitor/INI-Manager) library. Each database is a single `.ini` file you can read and edit by hand.
 
-> **Status: unfinished prototype (2019).** The storage engine supports creating, inserting, updating,
-> deleting and purging data. There is no `SELECT` yet. The interactive command prompt only
-> understands `LOAD` and `EXIT`. Everything else is called from QB64 code. See [Known issues](#known-issues).
+> **Status: unfinished prototype (2019).** The storage engine supports creating, selecting, inserting,
+> updating, deleting and purging data. The interactive command prompt only understands `LOAD` and
+> `EXIT`. Everything else is called from QB64 code. See [Known issues](#known-issues).
 
 ## Requirements
 
@@ -49,6 +49,11 @@ result = insertInto("Customers", "", "'Cid','Rome',10.5")          ' all non-aut
 result = update("Customers", "city='Frankfurt'", "name='Ann'")
 result = deleteFrom("Customers", "credit<5,city<>'Rome'")         ' comma = AND
 
+result = selectFrom("Customers", "name, credit", "credit>5")
+FOR r = 1 TO QBSQL_ResultRows
+    PRINT QBSQL_Result$(r, 1), QBSQL_Result$(r, 2)
+NEXT
+
 result = pack                                                       ' purge deleted rows
 result = commit
 ```
@@ -62,6 +67,7 @@ tests/run-tests.sh ~/git/QB64pe     # path to your QB64-PE folder
 ```
 
 This compiles `QBSQL.bas` and `tests/qbsql-tests.bas`, then runs the tests in `tests/_bin`.
+The tests leave a small example database there, `tests/_bin/sample.ini`, to show what the file looks like.
 
 ## API
 
@@ -113,6 +119,18 @@ Column names are case-insensitive, so `Name` and `name` can't both be used. `sta
 | `insertInto(table$, columns$, values$)` | `insertInto("T", "a, b", "'x','y'; 'z','w'")` |
 | `update(table$, set$, where$)` | `update("T", "a='new', b=2", "id=1")` |
 | `deleteFrom(table$, where$)` | `deleteFrom("T", "a='x'")` |
+| `selectFrom(table$, columns$, where$)` | `selectFrom("T", "b, a", "a='x'")` |
+
+`selectFrom` returns matching rows in the order they were inserted. An empty `columns$`, or `*`, selects every column in schema order. The result stays available until the next `selectFrom`:
+
+| Variable | Contents |
+|---|---|
+| `QBSQL_ResultRows`, `QBSQL_ResultColumns` | Number of rows and columns |
+| `QBSQL_Result$(0, c)` | Name of column `c` |
+| `QBSQL_Result$(r, c)` | Value of column `c` in row `r` |
+| `QBSQL_ResultId&(r)` | Internal ID of row `r` |
+
+With `QBSQL_verbose` set, `selectFrom` also prints the result as a table. Call `printResult` to print it again.
 
 Value syntax:
 
@@ -166,7 +184,7 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 
 ## Known issues
 
-- **No `SELECT`.** Data can be written but not queried.
+- **`SELECT` has no `ORDER BY`, `LIMIT`, joins or aggregates.**
 - **The command prompt is incomplete.** It handles `LOAD` and `EXIT` only.
 - **`WHERE` is limited.** No `OR`, parentheses, `>=`, `<=` or `LIKE`. `=` and `<>` compare stored text, so `credit=4.90` doesn't match `4.9`.
 - **No rollback, locking or crash safety.** Each save rewrites the whole file.
