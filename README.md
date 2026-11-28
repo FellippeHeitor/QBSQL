@@ -184,8 +184,10 @@ Value syntax:
 `WHERE` syntax:
 
 - Conditions are `column<op>value`, separated by commas. All conditions must be true (AND).
-- Operators are `=`, `<>`, `<` and `>`.
-- `=` and `<>` compare text. `<` and `>` compare numbers.
+- Operators are `=`, `<>` (or `!=`), `<`, `>`, `<=`, `>=`, `LIKE` and `NOT LIKE`. Write `LIKE` with spaces around it: `name LIKE 'A%'`.
+- On `int` and `float` columns, comparisons use the numeric value, so `credit=4.90` matches `4.9`. Empty values count as `0`.
+- On text columns, comparisons use the text and are case-sensitive, so `city<'P'` finds cities that sort before `P`.
+- `LIKE` ignores case. `%` matches any run of characters (including none), and `_` matches exactly one character. There is no escape for a literal `%` or `_`.
 - An empty `where$` matches every row.
 
 ## File format
@@ -226,7 +228,7 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 
 - **`SELECT` has no `ORDER BY`, `LIMIT`, joins or aggregates.**
 - **The command prompt reads one line per command.** No multi-line commands, history or line editing.
-- **`WHERE` is limited.** No `OR`, parentheses, `>=`, `<=` or `LIKE`. `=` and `<>` compare stored text, so `credit=4.90` doesn't match `4.9`.
+- **`WHERE` is limited.** No `OR`, parentheses, `IN`, `BETWEEN` or `IS NULL`.
 - **No rollback, locking or crash safety.** Each save rewrites the whole file.
 - **Performance.** Every read and write searches the whole INI text, so speed drops quickly past a few thousand rows.
 

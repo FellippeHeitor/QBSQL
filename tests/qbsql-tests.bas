@@ -99,6 +99,53 @@ same "failed select clears result", "0", num$(QBSQL_ResultColumns)
 ok "unknown table refused", NOT selectFrom("Nope", "", "")
 ok "bad WHERE refused", NOT selectFrom("Customers", "", "nope=1")
 
+PRINT "WHERE operators"
+'Annab (Frankfurt, 3), Bob (Paris, 4.9), Cid (Rome, 10.5), X and Y (no city or credit), Dee (Oslo, NO, 2)
+ok ">=", selectFrom("Customers", "name", "credit>=4.9")
+same ">= rows", "Bob|Cid", resultRows$
+ok "<=", selectFrom("Customers", "name", "credit <= 3")
+same "<= rows", "Annab|X|Y|Dee", resultRows$
+ok "= on float compares numbers", selectFrom("Customers", "name", "credit=4.90")
+same "4.90 matches 4.9", "Bob", resultRows$
+ok "<> on float compares numbers", selectFrom("Customers", "name", "credit<>4.90")
+same "<> rows", "Annab|Cid|X|Y|Dee", resultRows$
+ok "!=", selectFrom("Customers", "name", "credit != 4.9")
+same "!= rows", "Annab|Cid|X|Y|Dee", resultRows$
+ok "= on int compares numbers", selectFrom("Customers", "name", "id='2.0'")
+same "2.0 matches 2", "Bob", resultRows$
+ok ">= on int", selectFrom("Customers", "name", "id>=5")
+same ">= int rows", "Y|Dee", resultRows$
+ok "> on text compares text", selectFrom("Customers", "name", "city>'Paris'")
+same "> text rows", "Cid", resultRows$
+ok "< on text compares text", selectFrom("Customers", "name", "city<'P'")
+same "< text rows", "Annab|X|Y|Dee", resultRows$
+ok "<= on text, escaped comma", selectFrom("Customers", "name", "city<='Oslo\, NO', city>''")
+same "<= text rows", "Annab|Dee", resultRows$
+ok "LIKE prefix, any case", selectFrom("Customers", "name", "name LIKE 'b%'")
+same "LIKE prefix rows", "Bob", resultRows$
+ok "LIKE _", selectFrom("Customers", "name", "name like '_'")
+same "LIKE _ rows", "X|Y", resultRows$
+ok "LIKE inside", selectFrom("Customers", "name", "city LIKE '%o%'")
+same "LIKE inside rows", "Cid|Dee", resultRows$
+ok "LIKE backtracking", selectFrom("Customers", "name", "name LIKE 'A%a%b'")
+same "LIKE backtracking rows", "Annab", resultRows$
+ok "LIKE no match", selectFrom("Customers", "name", "name LIKE 'A%n%x'")
+same "LIKE no match rows", "0", num$(QBSQL_ResultRows)
+ok "LIKE empty pattern", selectFrom("Customers", "name", "city LIKE ''")
+same "LIKE empty rows", "X|Y", resultRows$
+ok "LIKE with operator characters in pattern", selectFrom("Customers", "name", "name LIKE '%<=%'")
+same "no rows contain <=", "0", num$(QBSQL_ResultRows)
+ok "NOT LIKE", selectFrom("Customers", "name", "name NOT LIKE '%b'")
+same "NOT LIKE rows", "Cid|X|Y|Dee", resultRows$
+ok "LIKE on a number column", selectFrom("Customers", "name", "credit LIKE '%.%'")
+same "LIKE number rows", "Bob|Cid", resultRows$
+ok "LIKE AND >=", selectFrom("Customers", "name", "city LIKE '%o%', credit >= 5")
+same "LIKE AND >= rows", "Cid", resultRows$
+ok "word 'like' as a value", selectFrom("Customers", "name", "name = 'like'")
+same "word 'like' rows", "0", num$(QBSQL_ResultRows)
+ok "LIKE without column refused", NOT selectFrom("Customers", "name", "LIKE 'a'")
+ok "LIKE on unknown column refused", NOT selectFrom("Customers", "name", "nope LIKE 'a'")
+
 PRINT "deleteFrom"
 'Annab (3, Frankfurt), Bob (4.9, Paris), X, Y (no credit = 0) and Dee (2, Oslo) match
 ok "AND of < and <>", deleteFrom("Customers", "credit<5, city<>'Rome'")
@@ -194,6 +241,16 @@ same "select * rows", "4", num$(QBSQL_ResultRows)
 ok "value containing AND", QBSQL_Execute("SELECT name FROM People WHERE city = 'Paris, FR' AND name='Bob'")
 same "AND inside quotes ignored", "Bob", resultRows$
 ok "OR refused", NOT QBSQL_Execute("SELECT * FROM People WHERE age > 30 OR age < 20")
+ok "prompt >=", QBSQL_Execute("SELECT name FROM People WHERE age >= 34")
+same "prompt >= rows", "Ann|Cid", resultRows$
+ok "prompt <=", QBSQL_Execute("SELECT name FROM People WHERE age <= 27;")
+same "prompt <= rows", "Bob|Dee", resultRows$
+ok "prompt LIKE", QBSQL_Execute("SELECT name FROM People WHERE name LIKE 'd%'")
+same "prompt LIKE rows", "Dee", resultRows$
+ok "prompt NOT LIKE AND <", QBSQL_Execute("SELECT name FROM People WHERE name NOT LIKE '%e%' AND age < 40")
+same "prompt NOT LIKE rows", "Ann|Bob", resultRows$
+ok "prompt LIKE with comma in quotes", QBSQL_Execute("SELECT name FROM People WHERE city LIKE '%, %'")
+same "prompt LIKE comma rows", "Bob", resultRows$
 ok "SELECT without FROM refused", NOT QBSQL_Execute("SELECT name People")
 ok "update", QBSQL_Execute("UPDATE People SET city = 'Lyon, FR', age = 28 WHERE name = 'Bob'")
 same "updated", "Lyon, FR/28", row$("People", 2, "city") + "/" + row$("People", 2, "age")

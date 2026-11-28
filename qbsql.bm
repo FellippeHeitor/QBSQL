@@ -65,7 +65,7 @@ FUNCTION selectFrom%% (this$, columns$, where$)
         NEXT
     END IF
 
-    REDIM condition$(1 TO 1, 1 TO 3)
+    REDIM condition$(1 TO 1, 1 TO 4)
     IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
 
     'find matching rows, in the order they were inserted
@@ -146,7 +146,7 @@ FUNCTION deleteFrom%% (this$, where$)
     END IF
 
     thisTable$ = "table-" + index$
-    REDIM condition$(1 TO 1, 1 TO 3)
+    REDIM condition$(1 TO 1, 1 TO 4)
     IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
 
     'mark matching records as deleted; go through whole table
@@ -218,7 +218,7 @@ FUNCTION update%% (this$, set$, where$)
         dataSet$(item, 2) = validateValue(valueOf$(MID$(thisArg$, eq + 1)), ReadSetting("", thisTable$, columnKey$(col, "type")))
     NEXT
 
-    REDIM condition$(1 TO 1, 1 TO 3)
+    REDIM condition$(1 TO 1, 1 TO 4)
     IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
 
     'perform the update; go through whole table
@@ -876,7 +876,7 @@ SUB showHelp
     PRINT "Rows:       SELECT * | col, col FROM t [WHERE cond [AND cond...]]"
     PRINT "            INSERT INTO t [(col, col)] VALUES (v, v)[, (v, v)...]"
     PRINT "            UPDATE t SET col = v[, col = v] [WHERE ...]   DELETE FROM t [WHERE ...]"
-    PRINT "Conditions: col = v, col <> v (text); col < v, col > v (numbers). Quote text: 'like this'."
+    PRINT "Conditions: col = v, <> (or !=), <, >, <=, >=, col [NOT] LIKE 'A%_'. Quote text: 'like this'."
     PRINT "EXIT or QUIT saves and leaves."
 END SUB
 
@@ -1147,10 +1147,11 @@ FUNCTION valueOf$ (raw$)
 END FUNCTION
 
 FUNCTION parseWhere%% (where$, this$, thisTable$, condition$(), total AS LONG)
-    'Splits a WHERE clause into condition$(n, 1 TO 3) = column, operator, value.
+    'Splits a WHERE clause into condition$(n, 1 TO 4) = column, operator, value,
+    'and "N" (number column) or "T" (text column).
     'Conditions are separated by commas and must all be true (AND).
     'An empty clause gives no conditions, so every record matches.
-    DIM arg$, thisArg$, op$, p AS LONG
+    DIM arg$, thisArg$, op$, colType$, p AS LONG, k AS LONG, n AS LONG, col AS LONG
 
     total = 0
     IF LEN(trimmed$(where$)) = 0 THEN
@@ -1158,7 +1159,7 @@ FUNCTION parseWhere%% (where$, this$, thisTable$, condition$(), total AS LONG)
         EXIT FUNCTION
     END IF
 
-    REDIM condition$(1 TO countItems(where$, ","), 1 TO 3)
+    REDIM condition$(1 TO countItems(where$, ","), 1 TO 4)
     arg$ = where$
     DO
         thisArg$ = nextItem$(arg$, ",")
@@ -1166,29 +1167,55 @@ FUNCTION parseWhere%% (where$, this$, thisTable$, condition$(), total AS LONG)
         'the first operator found splits column from value
         op$ = ""
         FOR p = 1 TO LEN(thisArg$)
-            SELECT CASE MID$(thisArg$, p, 1)
-                CASE "="
-                    op$ = "="
-                CASE "<"
-                    IF MID$(thisArg$, p + 1, 1) = ">" THEN op$ = "<>" ELSE op$ = "<"
-                CASE ">"
-                    op$ = ">"
+            SELECT CASE MID$(thisArg$, p, 2)
+                CASE ">=", "<=", "<>"
+                    op$ = MID$(thisArg$, p, 2)
+                CASE "!="
+                    op$ = "<>"
+                CASE ELSE
+                    IF INSTR("=<>", MID$(thisArg$, p, 1)) THEN op$ = MID$(thisArg$, p, 1)
             END SELECT
             IF LEN(op$) THEN EXIT FOR
         NEXT
+        n = LEN(op$)
+        IF op$ = "<>" THEN n = 2 'also covers !=
+
+        'LIKE and NOT LIKE, when they come before any operator character
+        k = findKeyword(thisArg$, "LIKE", 1)
+        IF k > 0 AND (op$ = "" OR k < p) THEN
+            p = k
+            n = 4
+            op$ = "LIKE"
+            IF RIGHT$(UCASE$(RTRIM$(LEFT$(thisArg$, k - 1))), 4) = " NOT" THEN
+                p = LEN(RTRIM$(LEFT$(thisArg$, k - 1))) - 2
+                n = k + 4 - p
+                op$ = "NOT LIKE"
+            END IF
+        END IF
+
         IF op$ = "" THEN
-            IF QBSQL_verbose THEN PRINT "Condition requires =, <>, < or > operators in WHERE clause."
+            IF QBSQL_verbose THEN PRINT "Condition requires =, <>, <, >, <=, >= or LIKE in WHERE clause."
             EXIT FUNCTION
         END IF
 
         total = total + 1
         condition$(total, 1) = trimmed$(LEFT$(thisArg$, p - 1))
         condition$(total, 2) = op$
-        condition$(total, 3) = valueOf$(MID$(thisArg$, p + LEN(op$)))
+        condition$(total, 3) = valueOf$(MID$(thisArg$, p + n))
 
-        IF columnIndex(thisTable$, condition$(total, 1)) = 0 THEN
+        col = columnIndex(thisTable$, condition$(total, 1))
+        IF col = 0 THEN
             IF QBSQL_verbose THEN PRINT "Column '" + condition$(total, 1) + "' does not exist in table '" + this$ + "'."
             EXIT FUNCTION
+        END IF
+
+        'number columns compare by value; text columns compare as text
+        colType$ = UCASE$(ReadSetting("", thisTable$, columnKey$(col, "type")))
+        IF INSTR(colType$, "(") THEN colType$ = LEFT$(colType$, INSTR(colType$, "(") - 1)
+        IF (colType$ = "INT" OR colType$ = "FLOAT") AND RIGHT$(op$, 4) <> "LIKE" THEN
+            condition$(total, 4) = "N"
+        ELSE
+            condition$(total, 4) = "T"
         END IF
     LOOP WHILE LEN(arg$)
 
@@ -1198,24 +1225,67 @@ END FUNCTION
 FUNCTION rowMatches%% (section$, condition$(), total AS LONG)
     'True when the record in section$ is active and meets every condition.
     'Records marked as deleted, or already removed by pack, never match.
-    DIM i AS LONG, v$
+    DIM i AS LONG, v$, c AS INTEGER
 
     IF ReadSetting("", section$, "state") <> "active" THEN EXIT FUNCTION
 
     FOR i = 1 TO total
         v$ = ReadSetting("", section$, condition$(i, 1))
         SELECT CASE condition$(i, 2)
-            CASE "="
-                IF v$ <> condition$(i, 3) THEN EXIT FUNCTION
-            CASE "<>"
-                IF v$ = condition$(i, 3) THEN EXIT FUNCTION
-            CASE ">"
-                IF VAL(v$) <= VAL(condition$(i, 3)) THEN EXIT FUNCTION
-            CASE "<"
-                IF VAL(v$) >= VAL(condition$(i, 3)) THEN EXIT FUNCTION
+            CASE "LIKE"
+                IF NOT likeMatch(v$, condition$(i, 3)) THEN EXIT FUNCTION
+            CASE "NOT LIKE"
+                IF likeMatch(v$, condition$(i, 3)) THEN EXIT FUNCTION
+            CASE ELSE
+                'c = -1, 0 or 1 as the stored value is less than, equal to or greater than the condition's
+                IF condition$(i, 4) = "N" THEN
+                    c = SGN(VAL(v$) - VAL(condition$(i, 3)))
+                ELSEIF v$ < condition$(i, 3) THEN
+                    c = -1
+                ELSEIF v$ > condition$(i, 3) THEN
+                    c = 1
+                ELSE
+                    c = 0
+                END IF
+                SELECT CASE condition$(i, 2)
+                    CASE "=": IF c <> 0 THEN EXIT FUNCTION
+                    CASE "<>": IF c = 0 THEN EXIT FUNCTION
+                    CASE "<": IF c >= 0 THEN EXIT FUNCTION
+                    CASE ">": IF c <= 0 THEN EXIT FUNCTION
+                    CASE "<=": IF c > 0 THEN EXIT FUNCTION
+                    CASE ">=": IF c < 0 THEN EXIT FUNCTION
+                END SELECT
         END SELECT
     NEXT
     rowMatches%% = -1
+END FUNCTION
+
+FUNCTION likeMatch%% (__text$, __pattern$)
+    'SQL LIKE, ignoring case: % matches any run of characters, _ matches one.
+    DIM text$, pattern$, t AS LONG, p AS LONG, starP AS LONG, starT AS LONG
+    text$ = UCASE$(__text$)
+    pattern$ = UCASE$(__pattern$)
+    t = 1: p = 1
+    DO WHILE t <= LEN(text$)
+        IF p <= LEN(pattern$) AND MID$(pattern$, p, 1) = "%" THEN
+            'remember where the % was, and try matching nothing first
+            starP = p: starT = t
+            p = p + 1
+        ELSEIF p <= LEN(pattern$) AND (MID$(pattern$, p, 1) = "_" OR MID$(pattern$, p, 1) = MID$(text$, t, 1)) THEN
+            p = p + 1: t = t + 1
+        ELSEIF starP THEN
+            'let the last % take one more character
+            starT = starT + 1
+            t = starT: p = starP + 1
+        ELSE
+            EXIT FUNCTION
+        END IF
+    LOOP
+    DO WHILE p <= LEN(pattern$)
+        IF MID$(pattern$, p, 1) <> "%" THEN EXIT FUNCTION
+        p = p + 1
+    LOOP
+    likeMatch%% = -1
 END FUNCTION
 
 '------------------------------------------------------------------------------
