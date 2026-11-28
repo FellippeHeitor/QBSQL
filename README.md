@@ -147,7 +147,7 @@ They also run the compiled prompt with a short piped script.
 
 **Constraints** are prefixes on the type and can be combined in any order:
 
-- `primary:`: marks the primary key. Only one column can have it. It is recorded but not yet enforced.
+- `primary:`: marks the primary key. Only one column can have it. Unless it's also `autoincrement:`, every insert must give it a value, text keys can't be empty, and no two live rows may share a value. Values are compared after conversion to the column's type, so `'1.0'` and `1` are the same `int` key, and text keys are case-sensitive. An `update` that sets the key must match at most one row. Deleted rows don't count, so their keys can be used again. Each check reads the key of every row in the table.
 - `autoincrement:`: the column is filled in automatically and can't be set by hand. It must be `int`.
 
 Column names are case-insensitive, so `Name` and `name` can't both be used. `state` is reserved: every row uses it to flag deleted rows.

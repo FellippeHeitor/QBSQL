@@ -212,13 +212,43 @@ ok "dropped table gone", tableExists("Customers", idx$) = 0
 same "table count after drop", "0", ReadSetting("", "database", "tablecount")
 ok "recreate dropped table", createTable("Customers", "name text")
 
+PRINT "primary key"
+ok "text key table", createTable("Codes", "code primary:text(3), n int")
+ok "unique keys", insertInto("Codes", "code, n", "'abc', 1; 'abd', 2")
+ok "existing key refused", NOT insertInto("Codes", "code, n", "'abc', 3")
+ok "key repeated in one batch refused", NOT insertInto("Codes", "", "'xyz', 1; 'xyz', 2")
+same "refused inserts write nothing", "2/2", num$(recordCount("Codes")) + "/" + ReadSetting("", "table-" + tableId$("Codes"), "recordindex")
+ok "key compared after truncation to text(3)", NOT insertInto("Codes", "", "'abcdef', 5")
+ok "keys are case-sensitive", insertInto("Codes", "", "'ABC', 4")
+ok "key missing from column list refused", NOT insertInto("Codes", "n", "7")
+ok "record without the key value refused", NOT insertInto("Codes", "n, code", "7")
+ok "empty key refused", NOT insertInto("Codes", "", "'', 7")
+ok "deleted row frees its key", deleteFrom("Codes", "code='abd'")
+ok "freed key reused", insertInto("Codes", "", "'abd', 8")
+ok "update to a taken key refused", NOT update("Codes", "code='abc'", "code='abd'")
+same "refused update writes nothing", "abd", row$("Codes", 4, "code")
+ok "update to its own key", update("Codes", "code='abd', n=9", "code='abd'")
+same "own-key update applied", "9", row$("Codes", 4, "n")
+ok "update to a new key", update("Codes", "code='new'", "n=9")
+same "new key stored", "new", row$("Codes", 4, "code")
+ok "one key for many rows refused", NOT update("Codes", "code='zzz'", "n>0")
+ok "key update matching nothing", update("Codes", "code='zzz'", "code='nope'")
+ok "empty key in update refused", NOT update("Codes", "code=''", "code='new'")
+ok "non-key update on many rows", update("Codes", "n=0", "")
+ok "int key table", createTable("Nums", "k primary:int, v text")
+ok "int keys", insertInto("Nums", "", "1, 'a'; 2.7, 'b'")
+same "int key converted", "2", row$("Nums", 2, "k")
+ok "int key compared after conversion", NOT insertInto("Nums", "", "'1.0', 'c'")
+ok "autoincrement key needs no value", createTable("Auto", "id primary:autoincrement:int, v text")
+ok "autoincrement inserts", insertInto("Auto", "v", "'a'; 'b'")
+
 PRINT "commit"
 autocommitBefore = IniDisableAutoCommit
 ok "commit", commit
 ok "commit keeps autocommit setting", IniDisableAutoCommit = autocommitBefore
 IniClose
 ok "reload from disk", loadDatabase(DB, count$)
-same "table count on disk", "1", count$
+same "table count on disk", "4", count$
 
 PRINT "overwrite and drop with pending changes"
 ok "uncommitted change", createTable("Pending", "a text")
@@ -306,6 +336,10 @@ ok "ORDER without BY refused", NOT QBSQL_Execute("SELECT name FROM People ORDER 
 ok "empty ORDER BY refused", NOT QBSQL_Execute("SELECT name FROM People ORDER BY")
 ok "clauses out of order refused", NOT QBSQL_Execute("SELECT name FROM People LIMIT 1 WHERE age > 1")
 ok "ORDER BY after LIMIT refused", NOT QBSQL_Execute("SELECT name FROM People LIMIT 1 ORDER BY name")
+ok "prompt text primary key", QBSQL_Execute("CREATE TABLE Tags (tag VARCHAR(10) PRIMARY KEY, uses INT)")
+ok "prompt unique tags", QBSQL_Execute("INSERT INTO Tags VALUES ('red', 1), ('blue', 2)")
+ok "prompt duplicate tag refused", NOT QBSQL_Execute("INSERT INTO Tags VALUES ('red', 3)")
+ok "prompt update to taken tag refused", NOT QBSQL_Execute("UPDATE Tags SET tag = 'red' WHERE tag = 'blue'")
 ok "SELECT without FROM refused", NOT QBSQL_Execute("SELECT name People")
 ok "update", QBSQL_Execute("UPDATE People SET city = 'Lyon, FR', age = 28 WHERE name = 'Bob'")
 same "updated", "Lyon, FR/28", row$("People", 2, "city") + "/" + row$("People", 2, "age")
@@ -406,6 +440,11 @@ FUNCTION sortedPairs$
         line$ = line$ + QBSQL_Result$(best, 1) + "=" + QBSQL_Result$(best, 2)
     LOOP
     sortedPairs$ = line$
+END FUNCTION
+
+FUNCTION tableId$ (table$)
+    DIM index$
+    IF tableExists(table$, index$) THEN tableId$ = index$
 END FUNCTION
 
 FUNCTION row$ (table$, id AS LONG, column$)

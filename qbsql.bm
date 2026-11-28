@@ -304,9 +304,9 @@ FUNCTION update%% (this$, set$, where$)
     'WHERE CustomerID = 1;
 
     SHARED IniCurrentFile$
-    DIM index$, thisTable$, arg$, thisArg$, columnName$
-    DIM totalItems AS LONG, item AS LONG, eq AS LONG, col AS LONG
-    DIM totalConditions AS LONG, i AS LONG, totalRecords AS LONG
+    DIM index$, thisTable$, arg$, thisArg$, columnName$, keyName$, newKey$
+    DIM totalItems AS LONG, item AS LONG, eq AS LONG, col AS LONG, keyCol AS LONG, keyItem AS LONG
+    DIM totalConditions AS LONG, i AS LONG, totalRecords AS LONG, totalKeys AS LONG
 
     IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
@@ -351,19 +351,43 @@ FUNCTION update%% (this$, set$, where$)
 
         dataSet$(item, 1) = columnName$
         dataSet$(item, 2) = validateValue(valueOf$(MID$(thisArg$, eq + 1)), ReadSetting("", thisTable$, columnKey$(col, "type")))
+        IF col = VAL(ReadSetting("", thisTable$, "primarykey")) THEN keyItem = item
     NEXT
 
     REDIM condition$(1 TO 1, 1 TO 4)
     IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
 
-    'perform the update; go through whole table
+    'find the rows to change; go through whole table
+    REDIM rowId(1 TO 100) AS LONG
     FOR i = 1 TO recordMax(this$)
         IF rowMatches(rowSection$(thisTable$, i), condition$(), totalConditions) THEN
             totalRecords = totalRecords + 1
-            FOR item = 1 TO totalItems
-                WriteSetting "", rowSection$(thisTable$, i), dataSet$(item, 1), dataSet$(item, 2)
-            NEXT
+            IF totalRecords > UBOUND(rowId) THEN REDIM _PRESERVE rowId(1 TO UBOUND(rowId) * 2) AS LONG
+            rowId(totalRecords) = i
         END IF
+    NEXT
+
+    'setting the primary key: only one row can get the new value, and no other row may have it
+    IF keyItem > 0 AND totalRecords > 0 THEN
+        keyName$ = dataSet$(keyItem, 1)
+        newKey$ = dataSet$(keyItem, 2)
+        IF totalRecords > 1 THEN
+            IF QBSQL_verbose THEN PRINT "Setting primary key '" + keyName$ + "' on"; totalRecords; "records would duplicate it."
+            EXIT FUNCTION
+        END IF
+        'a row keeping its own key only needs the empty check
+        REDIM keyValue$(1 TO 1)
+        IF ReadSetting("", rowSection$(thisTable$, rowId(1)), keyName$) <> newKey$ THEN
+            totalKeys = liveValues(thisTable$, keyName$, keyValue$())
+        END IF
+        IF NOT keyAllowed(keyName$, newKey$, keyValue$(), totalKeys) THEN EXIT FUNCTION
+    END IF
+
+    'perform the update
+    FOR i = 1 TO totalRecords
+        FOR item = 1 TO totalItems
+            WriteSetting "", rowSection$(thisTable$, rowId(i)), dataSet$(item, 1), dataSet$(item, 2)
+        NEXT
     NEXT
 
     update%% = -1
@@ -375,9 +399,9 @@ FUNCTION insertInto%% (this$, columns$, values$)
     'VALUES ('Cardinal', 'Tom B. Erichsen', 'Skagen 21', 'Stavanger', '4006', 'Norway');
 
     SHARED IniCurrentFile$
-    DIM index$, thisTable$, arg$, thisArg$, record$, newId$, autoValue$
+    DIM index$, thisTable$, arg$, thisArg$, record$, newId$, autoValue$, keyName$, v$
     DIM columnCount AS LONG, totalColumns AS LONG, col AS LONG, i AS LONG
-    DIM totalRecords AS LONG
+    DIM totalRecords AS LONG, keyCol AS LONG, keyPos AS LONG, totalKeys AS LONG
 
     IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
@@ -435,6 +459,26 @@ FUNCTION insertInto%% (this$, columns$, values$)
         EXIT FUNCTION
     END IF
 
+    'a primary key that isn't autoincrement must be given a unique value
+    keyCol = VAL(ReadSetting("", thisTable$, "primarykey"))
+    keyPos = 0
+    IF keyCol THEN
+        IF isAutoincrement(thisTable$, keyCol) THEN
+            keyCol = 0
+        ELSE
+            keyName$ = ReadSetting("", thisTable$, columnKey$(keyCol, "name"))
+            FOR i = 1 TO totalColumns
+                IF UCASE$(columnName$(i)) = UCASE$(keyName$) THEN keyPos = i
+            NEXT
+            IF keyPos = 0 THEN
+                IF QBSQL_verbose THEN PRINT "Primary key '" + keyName$ + "' needs a value."
+                EXIT FUNCTION
+            END IF
+            REDIM keyValue$(1 TO 1)
+            totalKeys = liveValues(thisTable$, keyName$, keyValue$())
+        END IF
+    END IF
+
     'validate every record before writing anything; records are separated by ;
     arg$ = values$
     DO
@@ -443,6 +487,19 @@ FUNCTION insertInto%% (this$, columns$, values$)
             IF countItems(record$, ",") > totalColumns THEN
                 IF QBSQL_verbose THEN PRINT "Too many values in record '" + record$ + "'."
                 EXIT FUNCTION
+            END IF
+            IF keyPos THEN
+                'the key is value number keyPos; a record with fewer values leaves it empty
+                thisArg$ = record$
+                FOR i = 1 TO keyPos
+                    v$ = nextItem$(thisArg$, ",")
+                NEXT
+                IF LEN(v$) THEN v$ = validateValue(valueOf$(v$), columnType$(keyPos))
+                IF NOT keyAllowed(keyName$, v$, keyValue$(), totalKeys) THEN EXIT FUNCTION
+                'remember it, so the same key can't appear twice in this batch
+                totalKeys = totalKeys + 1
+                IF totalKeys > UBOUND(keyValue$) THEN REDIM _PRESERVE keyValue$(1 TO totalKeys * 2)
+                keyValue$(totalKeys) = v$
             END IF
         END IF
     LOOP WHILE LEN(arg$)
@@ -1504,6 +1561,37 @@ FUNCTION columnIndex& (thisTable$, columnName$)
             EXIT FUNCTION
         END IF
     NEXT
+END FUNCTION
+
+FUNCTION liveValues& (thisTable$, columnName$, value$())
+    'Fills value$() with columnName$ of every live row and returns how many there are
+    DIM i AS LONG, total AS LONG, section$
+    REDIM value$(1 TO 100)
+    FOR i = 1 TO VAL(ReadSetting("", thisTable$, "recordindex"))
+        section$ = rowSection$(thisTable$, i)
+        IF ReadSetting("", section$, "state") = "active" THEN
+            total = total + 1
+            IF total > UBOUND(value$) THEN REDIM _PRESERVE value$(1 TO total * 2)
+            value$(total) = ReadSetting("", section$, columnName$)
+        END IF
+    NEXT
+    liveValues& = total
+END FUNCTION
+
+FUNCTION keyAllowed%% (keyName$, v$, value$(), total AS LONG)
+    'True when v$ can be a primary key value: not empty, and not in value$(1 TO total)
+    DIM i AS LONG
+    IF v$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "Primary key '" + keyName$ + "' can't be empty."
+        EXIT FUNCTION
+    END IF
+    FOR i = 1 TO total
+        IF value$(i) = v$ THEN
+            IF QBSQL_verbose THEN PRINT "Primary key '" + keyName$ + "' already has the value '" + v$ + "'."
+            EXIT FUNCTION
+        END IF
+    NEXT
+    keyAllowed%% = -1
 END FUNCTION
 
 FUNCTION isNumberColumn%% (thisTable$, column AS LONG)
