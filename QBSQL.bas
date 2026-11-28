@@ -95,8 +95,8 @@ END FUNCTION
 FUNCTION deleteFrom%% (this$, __where$)
     'DELETE FROM Customers WHERE CustomerName='Alfreds Futterkiste';
 
-    SHARED currentIniFileName$, IniCODE
-    IF currentIniFileName$ = "" THEN
+    SHARED IniCurrentFile$, IniCODE
+    IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
         EXIT FUNCTION
     END IF
@@ -228,8 +228,8 @@ FUNCTION update%% (this$, __set$, where$)
     'SET ContactName = 'Alfred Schmidt', City= 'Frankfurt'
     'WHERE CustomerID = 1;
 
-    SHARED currentIniFileName$, IniCODE
-    IF currentIniFileName$ = "" THEN
+    SHARED IniCurrentFile$, IniCODE
+    IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
         EXIT FUNCTION
     END IF
@@ -429,8 +429,8 @@ FUNCTION insertInto%% (this$, columns$, __values$)
     'INSERT INTO Customers (CustomerName, ContactName, Address, City, PostalCode, Country)
     'VALUES ('Cardinal', 'Tom B. Erichsen', 'Skagen 21', 'Stavanger', '4006', 'Norway');
 
-    SHARED currentIniFileName$, IniCODE
-    IF currentIniFileName$ = "" THEN
+    SHARED IniCurrentFile$, IniCODE
+    IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
         EXIT FUNCTION
     END IF
@@ -641,8 +641,8 @@ END FUNCTION
 
 
 FUNCTION dropTable%% (this$)
-    SHARED currentIniFileName$
-    IF currentIniFileName$ = "" THEN
+    SHARED IniCurrentFile$
+    IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
         EXIT FUNCTION
     END IF
@@ -665,8 +665,8 @@ FUNCTION dropTable%% (this$)
 END FUNCTION
 
 FUNCTION truncateTable%% (this$)
-    SHARED currentIniFileName$, IniCODE
-    IF currentIniFileName$ = "" THEN
+    SHARED IniCurrentFile$, IniCODE
+    IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
         EXIT FUNCTION
     END IF
@@ -703,10 +703,10 @@ FUNCTION truncateTable%% (this$)
 END FUNCTION
 
 FUNCTION pack%%
-    SHARED currentIniFileName$, IniCODE
+    SHARED IniCurrentFile$, IniCODE
     SHARED IniLastSection$, IniLastKey$
 
-    IF currentIniFileName$ = "" THEN
+    IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
         EXIT FUNCTION
     END IF
@@ -752,8 +752,8 @@ FUNCTION createTable%% (this$, arg$)
     '    City varchar(255)
     ');
 
-    SHARED currentIniFileName$
-    IF currentIniFileName$ = "" THEN
+    SHARED IniCurrentFile$
+    IF IniCurrentFile$ = "" THEN
         IF QBSQL_verbose THEN PRINT "No database loaded."
         EXIT FUNCTION
     END IF
