@@ -10,15 +10,32 @@ A small database manager for [QB64](https://qb64.com), loosely modelled on SQL a
 ## Requirements
 
 - QB64
-- INI-Manager checked out **next to** this repository. `QBSQL.bas` includes it with a relative path:
+- INI-Manager v2.0 checked out **next to** this repository. QBSQL includes it with a relative path:
 
   ```
   parent/
   ├── INI-Manager/
+  │   ├── ini.bi
   │   └── ini.bm
   └── QBSQL/
-      └── QBSQL.bas
+      ├── QBSQL.bas     the interactive prompt
+      ├── qbsql.bi      include at the top of your program
+      ├── qbsql.bm      include at the end of your program
+      └── tests/
   ```
+
+## Using QBSQL in your program
+
+```basic
+'$include:'qbsql.bi'
+
+QBSQL_verbose = -1   ' optional: print a status message after every command
+QBSQL_Initialize     ' optional: keep changes in memory until commit
+
+' ... your code ...
+
+'$include:'qbsql.bm'
+```
 
 ## Quick example
 
@@ -38,17 +55,25 @@ result = commit
 
 Every function returns `-1` on success and `0` on failure. When `QBSQL_verbose` is set, it also prints a status message.
 
+## Tests
+
+```sh
+tests/run-tests.sh ~/git/QB64pe     # path to your QB64-PE folder
+```
+
+This compiles `QBSQL.bas` and `tests/qbsql-tests.bas`, then runs the tests in `tests/_bin`.
+
 ## API
 
 ### Database
 
 | Function | Description |
 |---|---|
-| `createDatabase(name$, option$)` | Creates `name.ini`. An existing file is overwritten unless `option$ = "IF NOT EXISTS"`. |
+| `createDatabase(name$, option$)` | Creates `name.ini`. An existing database is overwritten unless `option$ = "IF NOT EXISTS"`. |
 | `loadDatabase(name$, tableCount$)` | Opens an existing database and returns its table count in `tableCount$`. |
 | `dropDatabase(name$, option$)` | Deletes the database file. |
 | `backupDatabase(name$, destination$)` | Copies the database file byte for byte to `destination$`. |
-| `commit` | Writes pending changes to disk. |
+| `commit` | Writes pending changes to disk. Autocommit stays as it was. |
 | `QBSQL_Initialize` | Turns off INI-Manager's autocommit so changes stay in memory until `commit`. |
 | `pack` | Permanently removes rows and tables marked as deleted. |
 
@@ -58,7 +83,7 @@ Every function returns `-1` on success and `0` on failure. When `QBSQL_verbose` 
 
 | Function | Description |
 |---|---|
-| `createTable(table$, definition$)` | Defines columns as `name type`, separated by commas with no spaces. |
+| `createTable(table$, definition$)` | Defines columns as `name type`, separated by commas. Nothing is written if the definition is invalid. |
 | `dropTable(table$)` | Marks the table and all its rows as deleted. |
 | `truncateTable(table$)` | Marks all rows as deleted and resets autoincrement counters. |
 | `tableExists(table$, index$)` | Returns whether an active table exists, and its internal ID in `index$`. |
@@ -76,24 +101,27 @@ Every function returns `-1` on success and `0` on failure. When `QBSQL_verbose` 
 
 **Constraints** are prefixes on the type and can be combined in any order:
 
-- `primary:`: marks the primary key. It is recorded but not yet enforced.
+- `primary:`: marks the primary key. Only one column can have it. It is recorded but not yet enforced.
 - `autoincrement:`: the column is filled in automatically and can't be set by hand. It must be `int`.
+
+Column names are case-insensitive, so `Name` and `name` can't both be used. `state` is reserved: every row uses it to flag deleted rows.
 
 ### Rows
 
 | Function | Example |
 |---|---|
-| `insertInto(table$, columns$, values$)` | `insertInto("T", "a,b", "'x','y';'z','w'")` |
-| `update(table$, set$, where$)` | `update("T", "a='new',b=2", "id=1")` |
+| `insertInto(table$, columns$, values$)` | `insertInto("T", "a, b", "'x','y'; 'z','w'")` |
+| `update(table$, set$, where$)` | `update("T", "a='new', b=2", "id=1")` |
 | `deleteFrom(table$, where$)` | `deleteFrom("T", "a='x'")` |
 
 Value syntax:
 
-- Items are separated by `,` with **no space after the comma**. The parser doesn't trim, so `a, b` looks for a column named ` b`.
-- Values are separated by `,`. In `insertInto`, records are separated by `;`.
+- Items are separated by `,`. Spaces around items, names and values are ignored. Put a value in single quotes to keep its spaces.
+- In `insertInto`, records are separated by `;`. Every record is checked before any is written.
 - Single quotes around a value are optional and are removed.
-- Write a comma inside a value as `\,`.
+- Write a comma inside a value as `\,` and a semicolon as `\;`.
 - An empty `columns$` means "every non-autoincrement column, in schema order".
+- `insertInto` and `update` convert values to the column's type.
 
 `WHERE` syntax:
 
@@ -139,14 +167,8 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 ## Known issues
 
 - **No `SELECT`.** Data can be written but not queried.
-- **The command prompt is incomplete.** It handles `LOAD` and `EXIT` only. It uses `INPUT`, which splits lines on commas, so it should use `LINE INPUT`.
-- **`WHERE` is limited.** No `OR`, parentheses, `>=`, `<=` or `LIKE`. Too many conditions can exceed the array size, which is set to the column count.
-- **Ghost rows after `pack`.** Later `UPDATE` or `DELETE` commands can match purged row IDs and write those sections back.
-- **Reserved column name.** A column called `state` clashes with the row's deleted flag.
-- **Spaces after commas break parsing** in column lists, `SET`, `WHERE` and `createTable`.
-- **`deleteFrom` doesn't decrease `recordcount`.**
-- **`update` skips type conversion.**
-- **Failed commands leave partial changes.** A failed `createTable` or `insertInto` doesn't undo what it already wrote.
+- **The command prompt is incomplete.** It handles `LOAD` and `EXIT` only.
+- **`WHERE` is limited.** No `OR`, parentheses, `>=`, `<=` or `LIKE`. `=` and `<>` compare stored text, so `credit=4.90` doesn't match `4.9`.
 - **No rollback, locking or crash safety.** Each save rewrites the whole file.
 - **Performance.** Every read and write searches the whole INI text, so speed drops quickly past a few thousand rows.
 

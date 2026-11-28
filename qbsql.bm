@@ -1,0 +1,847 @@
+'QBSQL library - include qbsql.bi at the top of your program and this file at the end.
+'Fellippe Heitor, 2019
+
+FUNCTION parse%% (__c$, __text$)
+    c$ = UCASE$(__c$)
+    text$ = UCASE$(__text$)
+
+    parse%% = ((LEFT$(c$, LEN(text$) + 1) = text$ + " ") OR c$ = text$)
+END FUNCTION
+
+FUNCTION nextParameter$ (__text$)
+    STATIC lastText$
+    STATIC position1 AS LONG, position2 AS LONG
+    DIM text$, thisParameter$
+
+    text$ = LTRIM$(RTRIM$(__text$))
+    IF text$ <> lastText$ THEN
+        lastText$ = text$
+        position1 = INSTR(text$, "(")
+        IF position1 > 0 THEN
+            'check that this bracket is outside quotation marks
+            DIM quote AS _BYTE, i AS LONG
+            FOR i = 1 TO position1
+                IF ASC(text$, i) = 34 THEN quote = NOT quote
+            NEXT
+            IF quote THEN position1 = 0
+        END IF
+
+        IF position1 = 0 THEN
+            'no opening bracket; must be a sub call
+            position1 = INSTR(text$, " ")
+            IF position1 = 0 THEN EXIT FUNCTION
+            position1 = position1 + 1 'skip space
+        ELSE
+            position1 = position1 + 1 'skip bracket
+        END IF
+    END IF
+
+    position2 = INSTR(position1, text$, ",")
+    IF position2 = 0 THEN position2 = INSTR(position1, text$, ")")
+    IF position2 > 0 THEN
+        'check that this bracket is outside quotation marks
+        quote = False
+        FOR i = 1 TO position2
+            IF ASC(text$, i) = 34 THEN quote = NOT quote
+        NEXT
+        IF quote THEN position2 = 0
+    END IF
+    IF position2 = 0 THEN position2 = LEN(text$) + 1
+    thisParameter$ = LTRIM$(RTRIM$(MID$(text$, position1, position2 - position1)))
+    nextParameter$ = thisParameter$ 'removeQuotation$(thisParameter$, "'")
+    position1 = position2 + 1
+END FUNCTION
+
+FUNCTION removeQuotation$ (__text$, symbol$1)
+    DIM text$
+    text$ = __text$
+    IF LEFT$(text$, 1) = symbol$1 THEN text$ = MID$(text$, 2)
+    IF RIGHT$(text$, 1) = symbol$1 THEN text$ = LEFT$(text$, LEN(text$) - 1)
+    removeQuotation$ = text$
+END FUNCTION
+
+'------------------------------------------------------------------------------
+SUB QBSQL_Initialize
+    SHARED IniDisableAutoCommit
+    IniDisableAutoCommit = -1
+END SUB
+
+FUNCTION commit%%
+    'Writes pending changes to disk, keeping the current autocommit setting.
+    SHARED IniDisableAutoCommit, IniCODE
+    DIM previous
+    previous = IniDisableAutoCommit
+    IniDisableAutoCommit = 0
+    IniCommit
+    IniDisableAutoCommit = previous
+    commit%% = (IniCODE = 0)
+END FUNCTION
+
+FUNCTION deleteFrom%% (this$, where$)
+    'DELETE FROM Customers WHERE CustomerName='Alfreds Futterkiste';
+
+    SHARED IniCurrentFile$
+    DIM index$, thisTable$, totalConditions AS LONG, i AS LONG, totalRecords AS LONG
+
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+
+    thisTable$ = "table-" + index$
+    REDIM condition$(1 TO 1, 1 TO 3)
+    IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
+
+    'mark matching records as deleted; go through whole table
+    FOR i = 1 TO recordMax(this$)
+        IF rowMatches(rowSection$(thisTable$, i), condition$(), totalConditions) THEN
+            WriteSetting "", rowSection$(thisTable$, i), "state", "deleted"
+            totalRecords = totalRecords + 1
+        END IF
+    NEXT
+
+    WriteSetting "", thisTable$, "recordcount", STR$(VAL(ReadSetting("", thisTable$, "recordcount")) - totalRecords)
+
+    deleteFrom%% = -1
+    IF QBSQL_verbose THEN PRINT totalRecords; "records marked for deletion."
+END FUNCTION
+
+FUNCTION update%% (this$, set$, where$)
+    'UPDATE Customers
+    'SET ContactName = 'Alfred Schmidt', City= 'Frankfurt'
+    'WHERE CustomerID = 1;
+
+    SHARED IniCurrentFile$
+    DIM index$, thisTable$, arg$, thisArg$, columnName$
+    DIM totalItems AS LONG, item AS LONG, eq AS LONG, col AS LONG
+    DIM totalConditions AS LONG, i AS LONG, totalRecords AS LONG
+
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+    IF LEN(trimmed$(set$)) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Invalid syntax: SET not passed."
+        EXIT FUNCTION
+    END IF
+
+    thisTable$ = "table-" + index$
+
+    'validate set$
+    totalItems = countItems(set$, ",")
+    REDIM dataSet$(1 TO totalItems, 1 TO 2)
+    arg$ = set$
+    FOR item = 1 TO totalItems
+        thisArg$ = nextItem$(arg$, ",")
+
+        eq = INSTR(thisArg$, "=")
+        IF eq = 0 THEN
+            IF QBSQL_verbose THEN PRINT "Invalid syntax; expected key=value format in SET."
+            EXIT FUNCTION
+        END IF
+
+        columnName$ = trimmed$(LEFT$(thisArg$, eq - 1))
+        col = columnIndex(thisTable$, columnName$)
+        IF col = 0 THEN
+            IF QBSQL_verbose THEN PRINT "Column '" + columnName$ + "' does not exist in table '" + this$ + "'."
+            EXIT FUNCTION
+        END IF
+        IF isAutoincrement(thisTable$, col) THEN
+            'can't directly specify the value of an autoincrement column
+            IF QBSQL_verbose THEN PRINT "Cannot set column '" + columnName$ + "' as it is set to autoincrement in table '" + this$ + "'."
+            EXIT FUNCTION
+        END IF
+
+        dataSet$(item, 1) = columnName$
+        dataSet$(item, 2) = validateValue(valueOf$(MID$(thisArg$, eq + 1)), ReadSetting("", thisTable$, columnKey$(col, "type")))
+    NEXT
+
+    REDIM condition$(1 TO 1, 1 TO 3)
+    IF NOT parseWhere(where$, this$, thisTable$, condition$(), totalConditions) THEN EXIT FUNCTION
+
+    'perform the update; go through whole table
+    FOR i = 1 TO recordMax(this$)
+        IF rowMatches(rowSection$(thisTable$, i), condition$(), totalConditions) THEN
+            totalRecords = totalRecords + 1
+            FOR item = 1 TO totalItems
+                WriteSetting "", rowSection$(thisTable$, i), dataSet$(item, 1), dataSet$(item, 2)
+            NEXT
+        END IF
+    NEXT
+
+    update%% = -1
+    IF QBSQL_verbose THEN PRINT totalRecords; "records affected."
+END FUNCTION
+
+FUNCTION insertInto%% (this$, columns$, values$)
+    'INSERT INTO Customers (CustomerName, ContactName, Address, City, PostalCode, Country)
+    'VALUES ('Cardinal', 'Tom B. Erichsen', 'Skagen 21', 'Stavanger', '4006', 'Norway');
+
+    SHARED IniCurrentFile$
+    DIM index$, thisTable$, arg$, thisArg$, record$, newId$, autoValue$
+    DIM columnCount AS LONG, totalColumns AS LONG, col AS LONG, i AS LONG
+    DIM totalRecords AS LONG
+
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+    IF LEN(trimmed$(values$)) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "No values passed."
+        EXIT FUNCTION
+    END IF
+
+    thisTable$ = "table-" + index$
+    columnCount = VAL(ReadSetting("", thisTable$, "columns"))
+
+    'validate columns$; an empty list means every non-autoincrement column, in order
+    REDIM columnName$(1 TO columnCount), columnType$(1 TO columnCount)
+    IF LEN(trimmed$(columns$)) THEN
+        arg$ = columns$
+        DO
+            thisArg$ = nextItem$(arg$, ",")
+            col = columnIndex(thisTable$, thisArg$)
+            IF col = 0 THEN
+                IF QBSQL_verbose THEN PRINT "Column '" + thisArg$ + "' doesn't exist in table '" + this$ + "'."
+                EXIT FUNCTION
+            END IF
+            IF isAutoincrement(thisTable$, col) THEN
+                'can't directly specify the value of an autoincrement column
+                IF QBSQL_verbose THEN PRINT "Cannot set column '" + thisArg$ + "' as it is set to autoincrement in table '" + this$ + "'."
+                EXIT FUNCTION
+            END IF
+            FOR i = 1 TO totalColumns
+                IF columnName$(i) = thisArg$ THEN
+                    IF QBSQL_verbose THEN PRINT "Column '" + thisArg$ + "' listed more than once."
+                    EXIT FUNCTION
+                END IF
+            NEXT
+            totalColumns = totalColumns + 1
+            columnName$(totalColumns) = thisArg$
+            columnType$(totalColumns) = ReadSetting("", thisTable$, columnKey$(col, "type"))
+        LOOP WHILE LEN(arg$)
+    ELSE
+        FOR col = 1 TO columnCount
+            IF isAutoincrement(thisTable$, col) THEN _CONTINUE
+            totalColumns = totalColumns + 1
+            columnName$(totalColumns) = ReadSetting("", thisTable$, columnKey$(col, "name"))
+            columnType$(totalColumns) = ReadSetting("", thisTable$, columnKey$(col, "type"))
+        NEXT
+    END IF
+    IF totalColumns = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' has no columns that can be set."
+        EXIT FUNCTION
+    END IF
+
+    'validate every record before writing anything; records are separated by ;
+    arg$ = values$
+    DO
+        record$ = nextItem$(arg$, ";")
+        IF LEN(record$) THEN
+            IF countItems(record$, ",") > totalColumns THEN
+                IF QBSQL_verbose THEN PRINT "Too many values in record '" + record$ + "'."
+                EXIT FUNCTION
+            END IF
+        END IF
+    LOOP WHILE LEN(arg$)
+
+    'insert records
+    arg$ = values$
+    DO
+        record$ = nextItem$(arg$, ";")
+        IF LEN(record$) = 0 THEN _CONTINUE
+
+        totalRecords = totalRecords + 1
+        newId$ = LTRIM$(STR$(VAL(ReadSetting("", thisTable$, "recordindex")) + 1))
+        WriteSetting "", thisTable$, "recordindex", newId$
+        WriteSetting "", thisTable$, "recordcount", STR$(VAL(ReadSetting("", thisTable$, "recordcount")) + 1)
+        WriteSetting "", thisTable$ + "-" + newId$, "state", "active"
+
+        'fill in autoincrement columns
+        FOR col = 1 TO columnCount
+            IF isAutoincrement(thisTable$, col) THEN
+                autoValue$ = LTRIM$(STR$(VAL(ReadSetting("", thisTable$, columnKey$(col, "autoincrement"))) + 1))
+                WriteSetting "", thisTable$, columnKey$(col, "autoincrement"), autoValue$
+                WriteSetting "", thisTable$ + "-" + newId$, ReadSetting("", thisTable$, columnKey$(col, "name")), autoValue$
+            END IF
+        NEXT
+
+        i = 0
+        DO
+            i = i + 1
+            thisArg$ = nextItem$(record$, ",")
+            WriteSetting "", thisTable$ + "-" + newId$, columnName$(i), validateValue(valueOf$(thisArg$), columnType$(i))
+        LOOP WHILE LEN(record$)
+    LOOP WHILE LEN(arg$)
+
+    insertInto%% = -1
+    IF QBSQL_verbose THEN PRINT totalRecords; "records inserted."
+END FUNCTION
+
+FUNCTION validateValue$ (__value$, __dataType$)
+    datatype$ = __dataType$
+
+    bracket = INSTR(datatype$, "(")
+    IF bracket THEN
+        length& = VAL(MID$(datatype$, bracket + 1))
+        datatype$ = LEFT$(datatype$, bracket - 1)
+    END IF
+
+    SELECT CASE UCASE$(datatype$)
+        CASE "INT"
+            validateValue$ = LTRIM$(STR$(INT(VAL(__value$))))
+            EXIT FUNCTION
+        CASE "FLOAT"
+            validateValue$ = LTRIM$(STR$(VAL(__value$)))
+            EXIT FUNCTION
+        CASE "TEXT"
+            IF length& THEN
+                validateValue$ = LEFT$(__value$, length&)
+                EXIT FUNCTION
+            END IF
+    END SELECT
+    validateValue$ = __value$
+END FUNCTION
+
+FUNCTION recordCount& (this$)
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+
+    recordCount& = VAL(ReadSetting("", "table-" + index$, "recordcount"))
+END FUNCTION
+
+FUNCTION recordMax& (this$)
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+
+    recordMax& = VAL(ReadSetting("", "table-" + index$, "recordindex"))
+END FUNCTION
+
+
+FUNCTION dropTable%% (this$)
+    SHARED IniCurrentFile$
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+
+    result = truncateTable(this$)
+
+    thisTable$ = "table-" + index$
+    WriteSetting "", thisTable$, "state", "deleted"
+
+    'decrease total table count
+    WriteSetting "", "database", "tablecount", STR$(VAL(ReadSetting("", "database", "tablecount")) - 1)
+
+    dropTable%% = -1
+    IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' dropped."
+END FUNCTION
+
+FUNCTION truncateTable%% (this$)
+    SHARED IniCurrentFile$, IniCODE
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+
+    'mark all records for deletion:
+    totalRecords& = recordMax(this$)
+    totalMarked& = 0
+    FOR i& = 1 TO totalRecords&
+        check$ = ReadSetting("", "table-" + index$ + "-" + LTRIM$(STR$(i&)), "state")
+        IF check$ = "deleted" OR IniCODE > 0 THEN _CONTINUE
+        WriteSetting "", "table-" + index$ + "-" + LTRIM$(STR$(i&)), "state", "deleted"
+        totalMarked& = totalMarked& + 1
+    NEXT
+
+    WriteSetting "", "table-" + index$, "recordcount", "0"
+
+    DIM columnCount AS LONG
+    columnCount = VAL(ReadSetting("", "table-" + index$, "columns"))
+    FOR i& = 1 TO columnCount
+        check$ = ReadSetting("", "table-" + index$, "column-" + LTRIM$(STR$(i&)) + "-autoincrement")
+        IF IniCODE = 0 THEN
+            'key found; reset its value
+            WriteSetting "", "table-" + index$, "column-" + LTRIM$(STR$(i&)) + "-autoincrement", "0"
+        END IF
+    NEXT
+
+    truncateTable%% = -1
+    IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' truncated;"; totalMarked&; "marked for deletion."
+END FUNCTION
+
+FUNCTION pack%%
+    SHARED IniCurrentFile$, IniCODE
+
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    DIM sectionCount AS LONG, deletedCount AS LONG, i AS LONG
+    REDIM toDelete$(1 TO 100)
+
+    'Pass 1: find every section marked state=deleted.
+    'Sections are only collected here; deleting them while
+    'iterating would shift the iterator's position.
+    IniResetIteration
+    DO
+        thisSection$ = IniNextSection$("")
+        IF IniCODE = 24 OR IniIsError%% THEN EXIT DO
+        sectionCount = sectionCount + 1
+
+        IF ReadSetting("", thisSection$, "state") = "deleted" THEN
+            deletedCount = deletedCount + 1
+            IF deletedCount > UBOUND(toDelete$) THEN REDIM _PRESERVE toDelete$(1 TO UBOUND(toDelete$) * 2)
+            toDelete$(deletedCount) = thisSection$
+        END IF
+    LOOP
+    IniResetIteration
+
+    IF IniCODE <> 24 THEN
+        IF QBSQL_verbose THEN PRINT "Error reading database: "; IniINFO$
+        EXIT FUNCTION
+    END IF
+
+    'Pass 2: remove them
+    FOR i = 1 TO deletedCount
+        IniDeleteSection "", toDelete$(i)
+        IF IniIsError%% THEN
+            IF QBSQL_verbose THEN PRINT "Error deleting section "; toDelete$(i); ": "; IniINFO$
+            EXIT FUNCTION
+        END IF
+    NEXT
+
+    pack%% = -1
+    IF QBSQL_verbose THEN PRINT "Database successfully purged;"; deletedCount; "of"; sectionCount; "sections removed."
+END FUNCTION
+
+FUNCTION tableExists%% (this$, index$)
+    FOR i& = 1 TO VAL(ReadSetting("", "database", "tableindex"))
+        check$ = UCASE$(ReadSetting("", "tables", STR$(i&)))
+        IF UCASE$(this$) = check$ THEN
+            IF ReadSetting("", "table-" + LTRIM$(STR$(i&)), "state") = "active" THEN
+                'table exists and is active
+                index$ = LTRIM$(STR$(i&))
+                tableExists%% = -1
+                EXIT FUNCTION
+            END IF
+        END IF
+    NEXT
+END FUNCTION
+
+FUNCTION createTable%% (this$, definition$)
+    'CREATE TABLE Persons (
+    '    PersonID int,
+    '    LastName varchar(255),
+    '    FirstName varchar(255),
+    '    Address varchar(255),
+    '    City varchar(255)
+    ');
+
+    SHARED IniCurrentFile$
+    DIM index$, arg$, thisArg$, thisColumn$, thisType$, columnSummary$, nextId$, newTable$
+    DIM columns AS LONG, i AS LONG, sp AS LONG, primaryKey AS LONG
+
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    IF tableExists(this$, index$) THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' already exists."
+        EXIT FUNCTION
+    END IF
+
+    IF LEN(trimmed$(definition$)) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table structure not passed."
+        EXIT FUNCTION
+    END IF
+
+    'validate the whole definition before writing anything
+    columns = countItems(definition$, ",")
+    REDIM columnName$(1 TO columns), columnType$(1 TO columns), autoincrement(1 TO columns) AS _BYTE
+    columnSummary$ = "/"
+    arg$ = definition$
+    FOR i = 1 TO columns
+        thisArg$ = nextItem$(arg$, ",")
+        sp = INSTR(thisArg$, " ")
+        IF sp THEN
+            thisColumn$ = LEFT$(thisArg$, sp - 1)
+            thisType$ = trimmed$(MID$(thisArg$, sp + 1))
+        ELSE
+            thisColumn$ = thisArg$
+            thisType$ = ""
+        END IF
+
+        IF thisColumn$ = "" THEN
+            IF QBSQL_verbose THEN PRINT "Column"; i; "has no name."
+            EXIT FUNCTION
+        END IF
+        IF LCASE$(thisColumn$) = "state" THEN
+            'each record uses a "state" key to flag deleted records
+            IF QBSQL_verbose THEN PRINT "'" + thisColumn$ + "' is a reserved column name."
+            EXIT FUNCTION
+        END IF
+        'INI keys are case-insensitive, so Name and name would be the same key
+        IF INSTR(UCASE$(columnSummary$), "/" + UCASE$(thisColumn$) + "/") > 0 THEN
+            IF QBSQL_verbose THEN PRINT "Column '" + thisColumn$ + "' defined more than once."
+            EXIT FUNCTION
+        END IF
+        columnSummary$ = columnSummary$ + thisColumn$ + "/"
+
+        IF checkConstraint(thisType$, "primary") THEN
+            IF primaryKey THEN
+                IF QBSQL_verbose THEN PRINT "Only one column can be the primary key."
+                EXIT FUNCTION
+            END IF
+            primaryKey = i
+        END IF
+
+        IF checkConstraint(thisType$, "autoincrement") THEN
+            IF LCASE$(thisType$) <> "int" THEN
+                IF QBSQL_verbose THEN PRINT "Autoincrement columns must be of type INT."
+                EXIT FUNCTION
+            END IF
+            autoincrement(i) = -1
+        END IF
+
+        columnName$(i) = thisColumn$
+        columnType$(i) = thisType$
+    NEXT
+
+    nextId$ = LTRIM$(STR$(VAL(ReadSetting("", "database", "tableindex")) + 1))
+
+    'increase tableindex and total table count
+    WriteSetting "", "database", "tableindex", nextId$
+    WriteSetting "", "database", "tablecount", STR$(VAL(ReadSetting("", "database", "tablecount")) + 1)
+
+    'create table entry
+    WriteSetting "", "tables", nextId$, this$
+
+    'create table
+    newTable$ = "table-" + nextId$
+    WriteSetting "", newTable$, "date", DATE$
+    WriteSetting "", newTable$, "time", TIME$
+    WriteSetting "", newTable$, "state", "active"
+    WriteSetting "", newTable$, "columns", STR$(columns)
+    WriteSetting "", newTable$, "columnsummary", columnSummary$
+    WriteSetting "", newTable$, "recordcount", "0"
+    WriteSetting "", newTable$, "recordindex", "0"
+    IF primaryKey THEN
+        WriteSetting "", newTable$, "primarykey", STR$(primaryKey)
+        WriteSetting "", newTable$, "keyindex", "0"
+    END IF
+
+    FOR i = 1 TO columns
+        WriteSetting "", newTable$, columnKey$(i, "name"), columnName$(i)
+        IF autoincrement(i) THEN WriteSetting "", newTable$, columnKey$(i, "autoincrement"), "0"
+        WriteSetting "", newTable$, columnKey$(i, "type"), columnType$(i)
+    NEXT
+
+    createTable%% = -1
+    IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' created;"; columns; "columns defined."
+END FUNCTION
+
+FUNCTION checkConstraint%% (__this$, __constraint$)
+    constraint$ = UCASE$(__constraint$)
+    this$ = UCASE$(__this$)
+
+    found = INSTR(this$, constraint$ + ":")
+    IF found THEN
+        __this$ = LEFT$(__this$, found - 1) + MID$(__this$, found + LEN(constraint$) + 1)
+        checkConstraint%% = -1
+    END IF
+END FUNCTION
+
+FUNCTION loadDatabase%% (this$, tableCount$)
+    fileName$ = toFile(this$)
+
+    IF _FILEEXISTS(fileName$) THEN
+        tableCount$ = ReadSetting(fileName$, "database", "tablecount")
+        loadDatabase%% = -1
+        IF QBSQL_verbose THEN PRINT "Database loaded."
+    END IF
+END FUNCTION
+
+FUNCTION createDatabase%% (this$, arg$)
+    SHARED IniCurrentFile$
+    DIM fileName$
+    fileName$ = toFile(this$)
+
+    'it also exists when it's open with changes not yet committed
+    IF _FILEEXISTS(fileName$) OR IniCurrentFile$ = fileName$ THEN
+        IF UCASE$(arg$) = "IF NOT EXISTS" THEN
+            IF QBSQL_verbose THEN PRINT "Database already exists."
+            EXIT FUNCTION
+        END IF
+    END IF
+
+    'Save and forget the open database, so the new file isn't built on
+    'top of another database's (or this one's old) data still in memory
+    IniClose
+    IF _FILEEXISTS(fileName$) THEN KILL fileName$
+
+    WriteSetting fileName$, "database", "date", DATE$
+    WriteSetting "", "database", "time", TIME$
+    WriteSetting "", "database", "name", this$
+    WriteSetting "", "database", "tablecount", "0"
+    WriteSetting "", "database", "tableindex", "0"
+    createDatabase%% = -1
+    IF QBSQL_verbose THEN PRINT "Database successfully created."
+END FUNCTION
+
+FUNCTION dropDatabase%% (this$, arg$)
+    DIM fileName$
+    fileName$ = toFile(this$)
+
+    'Close first: closing saves pending changes, which would recreate the file
+    IniClose
+
+    IF _FILEEXISTS(fileName$) THEN
+        KILL fileName$
+    END IF
+
+    dropDatabase%% = -1
+    IF QBSQL_verbose THEN PRINT "Database dropped."
+END FUNCTION
+
+FUNCTION backupDatabase%% (this$, arg$)
+    fileName$ = toFile(this$)
+
+    IF _FILEEXISTS(fileName$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Database '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+    IF _FILEEXISTS(arg$) THEN KILL arg$
+
+    f1 = FREEFILE
+    OPEN fileName$ FOR BINARY AS #f1
+    f2 = FREEFILE
+    OPEN arg$ FOR BINARY AS #f2
+
+    a$ = SPACE$(LOF(f1))
+    GET #f1, 1, a$
+    PUT #f2, 1, a$
+
+    CLOSE f1, f2
+    backupDatabase%% = -1
+    IF QBSQL_verbose THEN PRINT "Database backup successfully created."
+END FUNCTION
+
+FUNCTION toFile$ (__this$)
+    this$ = __this$
+    IF LCASE$(RIGHT$(this$, 4)) <> ".ini" THEN
+        this$ = this$ + ".ini"
+    END IF
+    toFile$ = this$
+END FUNCTION
+
+'------------------------------------------------------------------------------
+'Parsing helpers
+
+FUNCTION trimmed$ (text$)
+    trimmed$ = LTRIM$(RTRIM$(text$))
+END FUNCTION
+
+FUNCTION nextItem$ (list$, separator$)
+    'Removes the first item from list$ and returns it, trimmed.
+    'A separator preceded by a backslash (\, or \;) is part of the item.
+    DIM c AS LONG
+    c = INSTR(list$, separator$)
+    DO WHILE c > 1
+        IF ASC(list$, c - 1) <> 92 THEN EXIT DO
+        c = INSTR(c + 1, list$, separator$)
+    LOOP
+    IF c THEN
+        nextItem$ = trimmed$(LEFT$(list$, c - 1))
+        list$ = MID$(list$, c + 1)
+    ELSE
+        nextItem$ = trimmed$(list$)
+        list$ = ""
+    END IF
+END FUNCTION
+
+FUNCTION countItems& (__list$, separator$)
+    DIM list$, item$, total AS LONG
+    list$ = __list$
+    DO
+        item$ = nextItem$(list$, separator$)
+        total = total + 1
+    LOOP WHILE LEN(list$)
+    countItems& = total
+END FUNCTION
+
+FUNCTION valueOf$ (raw$)
+    'Trims a value, removes its single quotes and unescapes \, and \;
+    DIM v$
+    v$ = trimmed$(raw$)
+    IF LEN(v$) >= 2 AND LEFT$(v$, 1) = "'" AND RIGHT$(v$, 1) = "'" THEN
+        v$ = MID$(v$, 2, LEN(v$) - 2)
+    END IF
+    v$ = Replace(v$, "\,", ",", 0, 0)
+    valueOf$ = Replace(v$, "\;", ";", 0, 0)
+END FUNCTION
+
+FUNCTION parseWhere%% (where$, this$, thisTable$, condition$(), total AS LONG)
+    'Splits a WHERE clause into condition$(n, 1 TO 3) = column, operator, value.
+    'Conditions are separated by commas and must all be true (AND).
+    'An empty clause gives no conditions, so every record matches.
+    DIM arg$, thisArg$, op$, p AS LONG
+
+    total = 0
+    IF LEN(trimmed$(where$)) = 0 THEN
+        parseWhere%% = -1
+        EXIT FUNCTION
+    END IF
+
+    REDIM condition$(1 TO countItems(where$, ","), 1 TO 3)
+    arg$ = where$
+    DO
+        thisArg$ = nextItem$(arg$, ",")
+
+        'the first operator found splits column from value
+        op$ = ""
+        FOR p = 1 TO LEN(thisArg$)
+            SELECT CASE MID$(thisArg$, p, 1)
+                CASE "="
+                    op$ = "="
+                CASE "<"
+                    IF MID$(thisArg$, p + 1, 1) = ">" THEN op$ = "<>" ELSE op$ = "<"
+                CASE ">"
+                    op$ = ">"
+            END SELECT
+            IF LEN(op$) THEN EXIT FOR
+        NEXT
+        IF op$ = "" THEN
+            IF QBSQL_verbose THEN PRINT "Condition requires =, <>, < or > operators in WHERE clause."
+            EXIT FUNCTION
+        END IF
+
+        total = total + 1
+        condition$(total, 1) = trimmed$(LEFT$(thisArg$, p - 1))
+        condition$(total, 2) = op$
+        condition$(total, 3) = valueOf$(MID$(thisArg$, p + LEN(op$)))
+
+        IF columnIndex(thisTable$, condition$(total, 1)) = 0 THEN
+            IF QBSQL_verbose THEN PRINT "Column '" + condition$(total, 1) + "' does not exist in table '" + this$ + "'."
+            EXIT FUNCTION
+        END IF
+    LOOP WHILE LEN(arg$)
+
+    parseWhere%% = -1
+END FUNCTION
+
+FUNCTION rowMatches%% (section$, condition$(), total AS LONG)
+    'True when the record in section$ is active and meets every condition.
+    'Records marked as deleted, or already removed by pack, never match.
+    DIM i AS LONG, v$
+
+    IF ReadSetting("", section$, "state") <> "active" THEN EXIT FUNCTION
+
+    FOR i = 1 TO total
+        v$ = ReadSetting("", section$, condition$(i, 1))
+        SELECT CASE condition$(i, 2)
+            CASE "="
+                IF v$ <> condition$(i, 3) THEN EXIT FUNCTION
+            CASE "<>"
+                IF v$ = condition$(i, 3) THEN EXIT FUNCTION
+            CASE ">"
+                IF VAL(v$) <= VAL(condition$(i, 3)) THEN EXIT FUNCTION
+            CASE "<"
+                IF VAL(v$) >= VAL(condition$(i, 3)) THEN EXIT FUNCTION
+        END SELECT
+    NEXT
+    rowMatches%% = -1
+END FUNCTION
+
+'------------------------------------------------------------------------------
+'Table structure helpers
+
+FUNCTION rowSection$ (thisTable$, id AS LONG)
+    rowSection$ = thisTable$ + "-" + LTRIM$(STR$(id))
+END FUNCTION
+
+FUNCTION columnKey$ (column AS LONG, suffix$)
+    columnKey$ = "column-" + LTRIM$(STR$(column)) + "-" + suffix$
+END FUNCTION
+
+FUNCTION columnIndex& (thisTable$, columnName$)
+    'Position of columnName$ in the table, or 0 if there's no such column
+    DIM i AS LONG
+    IF columnName$ = "" THEN EXIT FUNCTION
+    FOR i = 1 TO VAL(ReadSetting("", thisTable$, "columns"))
+        IF ReadSetting("", thisTable$, columnKey$(i, "name")) = columnName$ THEN
+            columnIndex& = i
+            EXIT FUNCTION
+        END IF
+    NEXT
+END FUNCTION
+
+FUNCTION isAutoincrement%% (thisTable$, column AS LONG)
+    SHARED IniCODE
+    DIM check$
+    check$ = ReadSetting("", thisTable$, columnKey$(column, "autoincrement"))
+    isAutoincrement%% = (IniCODE = 0)
+END FUNCTION
+
+FUNCTION Replace$ (TempText$, SubString$, NewString$, CaseSensitive AS _BYTE, TotalReplacements AS LONG)
+    DIM FindSubString AS LONG, Text$
+
+    IF LEN(TempText$) = 0 THEN EXIT FUNCTION
+
+    Text$ = TempText$
+    TotalReplacements = 0
+    DO
+        IF CaseSensitive THEN
+            FindSubString = INSTR(FindSubString + 1, Text$, SubString$)
+        ELSE
+            FindSubString = INSTR(FindSubString + 1, UCASE$(Text$), UCASE$(SubString$))
+        END IF
+        IF FindSubString = 0 THEN EXIT DO
+        IF LEFT$(SubString$, 1) = "\" THEN 'Escape sequence
+            'Replace the Substring if it's not preceeded by another backslash
+            IF MID$(Text$, FindSubString - 1, 1) <> "\" THEN
+                Text$ = LEFT$(Text$, FindSubString - 1) + NewString$ + MID$(Text$, FindSubString + LEN(SubString$))
+                TotalReplacements = TotalReplacements + 1
+            END IF
+        ELSE
+            Text$ = LEFT$(Text$, FindSubString - 1) + NewString$ + MID$(Text$, FindSubString + LEN(SubString$))
+            TotalReplacements = TotalReplacements + 1
+        END IF
+    LOOP
+
+    Replace$ = Text$
+END FUNCTION
+
+
+'$include:'../INI-Manager/ini.bm'
