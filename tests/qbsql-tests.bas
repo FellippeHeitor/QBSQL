@@ -6,6 +6,7 @@ $CONSOLE:ONLY
 DIM SHARED passed AS LONG, failed AS LONG
 CONST DB = "qbsql-test"
 
+ON ERROR GOTO testError
 QBSQL_verbose = 0
 IF _FILEEXISTS(DB + ".ini") THEN KILL DB + ".ini"
 
@@ -165,10 +166,68 @@ r = selectFrom("Products", "sku, title, price", "")
 QBSQL_verbose = 0
 IniClose
 
+PRINT "QBSQL_Execute"
+ok "unknown command", NOT QBSQL_Execute("FROB things")
+ok "empty command", QBSQL_Execute("  ")
+ok "create database", QBSQL_Execute("CREATE DATABASE prompt-test;")
+ok "create database if not exists opens it", QBSQL_Execute("CREATE DATABASE IF NOT EXISTS prompt-test")
+ok "create table, SQL style", QBSQL_Execute("create table People (id INTEGER PRIMARY KEY AUTOINCREMENT, name VARCHAR(10), city text, age int)")
+same "translated types", "int/text(10)/text/int", ReadSetting("", "table-1", "column-1-type") + "/" + ReadSetting("", "table-1", "column-2-type") + "/" + ReadSetting("", "table-1", "column-3-type") + "/" + ReadSetting("", "table-1", "column-4-type")
+same "primary key", "1", ReadSetting("", "table-1", "primarykey")
+ok "autoincrement", isAutoincrement("table-1", 1)
+ok "create table if not exists", QBSQL_Execute("CREATE TABLE IF NOT EXISTS People (x text)")
+ok "existing table untouched", ReadSetting("", "database", "tablecount") = "1"
+ok "create table, library style", QBSQL_Execute("CREATE TABLE Notes (id primary:autoincrement:int, body text)")
+ok "bad create table", NOT QBSQL_Execute("CREATE TABLE Broken")
+ok "insert several", QBSQL_Execute("INSERT INTO People (name, city, age) VALUES ('Ann', 'Berlin', 34), ('Bob', 'Paris, FR', 27), ('Cid', 'Rome', 41);")
+same "comma inside quotes", "Paris, FR", row$("People", 2, "city")
+ok "insert all columns", QBSQL_Execute("insert into People values ('Dee', 'O''Hare; IL', 19)")
+same "semicolon and '' inside quotes", "O'Hare; IL", row$("People", 4, "city")
+ok "insert without brackets", QBSQL_Execute("INSERT INTO Notes VALUES 'select from where'")
+same "keywords inside quotes", "select from where", row$("Notes", 1, "body")
+ok "bad VALUES", NOT QBSQL_Execute("INSERT INTO People VALUES ('a', 'b', 1) junk")
+ok "unclosed bracket", NOT QBSQL_Execute("INSERT INTO People VALUES ('a', 'b', 1")
+ok "select with AND", QBSQL_Execute("SELECT name, age FROM People WHERE age > 20 AND city <> 'Rome'")
+same "selected", "Ann,34|Bob,27", resultRows$
+ok "select *", QBSQL_Execute("select * from People")
+same "select * rows", "4", num$(QBSQL_ResultRows)
+ok "value containing AND", QBSQL_Execute("SELECT name FROM People WHERE city = 'Paris, FR' AND name='Bob'")
+same "AND inside quotes ignored", "Bob", resultRows$
+ok "OR refused", NOT QBSQL_Execute("SELECT * FROM People WHERE age > 30 OR age < 20")
+ok "SELECT without FROM refused", NOT QBSQL_Execute("SELECT name People")
+ok "update", QBSQL_Execute("UPDATE People SET city = 'Lyon, FR', age = 28 WHERE name = 'Bob'")
+same "updated", "Lyon, FR/28", row$("People", 2, "city") + "/" + row$("People", 2, "age")
+ok "delete", QBSQL_Execute("DELETE FROM People WHERE age < 20")
+same "deleted", "3", num$(recordCount("People"))
+ok "describe", QBSQL_Execute("DESCRIBE People")
+ok "describe missing table", NOT QBSQL_Execute("DESC Nope")
+ok "tables", QBSQL_Execute("SHOW TABLES")
+ok "pack", QBSQL_Execute("PACK")
+ok "commit", QBSQL_Execute("COMMIT")
+ok "backup", QBSQL_Execute("BACKUP DATABASE prompt-test TO prompt-copy.ini")
+ok "backup file", _FILEEXISTS("prompt-copy.ini")
+ok "truncate", QBSQL_Execute("TRUNCATE TABLE People")
+same "truncated", "0", num$(recordCount("People"))
+ok "drop table", QBSQL_Execute("DROP TABLE Notes")
+ok "use backup", QBSQL_Execute("USE prompt-copy")
+ok "backup has data", QBSQL_Execute("SELECT name FROM People")
+same "backup rows", "Ann|Bob|Cid", resultRows$
+ok "use missing database", NOT QBSQL_Execute("USE no-such-db")
+ok "drop database", QBSQL_Execute("DROP DATABASE prompt-copy")
+ok "drop database", QBSQL_Execute("DROP DATABASE 'prompt-test'")
+ok "files gone", NOT _FILEEXISTS("prompt-copy.ini") AND NOT _FILEEXISTS("prompt-test.ini")
+
 PRINT
 PRINT passed; "passed,"; failed; "failed"
 IF failed THEN SYSTEM 1
 SYSTEM
+
+testError:
+'print runtime errors instead of opening QB64's error dialog
+PRINT "  FAIL: runtime error"; ERR; "("; _ERRORMESSAGE$; ") on line"; _ERRORLINE
+failed = failed + 1
+PRINT passed; "passed,"; failed; "failed"
+SYSTEM 1
 
 SUB ok (description$, condition)
     IF condition THEN
@@ -202,6 +261,16 @@ FUNCTION resultRow$ (r AS LONG)
         line$ = line$ + QBSQL_Result$(r, c)
     NEXT
     resultRow$ = line$
+END FUNCTION
+
+FUNCTION resultRows$
+    'all rows of the last selectFrom: columns joined by commas, rows by |
+    DIM r AS LONG, line$
+    FOR r = 1 TO QBSQL_ResultRows
+        IF r > 1 THEN line$ = line$ + "|"
+        line$ = line$ + resultRow$(r)
+    NEXT
+    resultRows$ = line$
 END FUNCTION
 
 FUNCTION sortedPairs$

@@ -1,65 +1,6 @@
 'QBSQL library - include qbsql.bi at the top of your program and this file at the end.
 'Fellippe Heitor, 2019
 
-FUNCTION parse%% (__c$, __text$)
-    c$ = UCASE$(__c$)
-    text$ = UCASE$(__text$)
-
-    parse%% = ((LEFT$(c$, LEN(text$) + 1) = text$ + " ") OR c$ = text$)
-END FUNCTION
-
-FUNCTION nextParameter$ (__text$)
-    STATIC lastText$
-    STATIC position1 AS LONG, position2 AS LONG
-    DIM text$, thisParameter$
-
-    text$ = LTRIM$(RTRIM$(__text$))
-    IF text$ <> lastText$ THEN
-        lastText$ = text$
-        position1 = INSTR(text$, "(")
-        IF position1 > 0 THEN
-            'check that this bracket is outside quotation marks
-            DIM quote AS _BYTE, i AS LONG
-            FOR i = 1 TO position1
-                IF ASC(text$, i) = 34 THEN quote = NOT quote
-            NEXT
-            IF quote THEN position1 = 0
-        END IF
-
-        IF position1 = 0 THEN
-            'no opening bracket; must be a sub call
-            position1 = INSTR(text$, " ")
-            IF position1 = 0 THEN EXIT FUNCTION
-            position1 = position1 + 1 'skip space
-        ELSE
-            position1 = position1 + 1 'skip bracket
-        END IF
-    END IF
-
-    position2 = INSTR(position1, text$, ",")
-    IF position2 = 0 THEN position2 = INSTR(position1, text$, ")")
-    IF position2 > 0 THEN
-        'check that this bracket is outside quotation marks
-        quote = False
-        FOR i = 1 TO position2
-            IF ASC(text$, i) = 34 THEN quote = NOT quote
-        NEXT
-        IF quote THEN position2 = 0
-    END IF
-    IF position2 = 0 THEN position2 = LEN(text$) + 1
-    thisParameter$ = LTRIM$(RTRIM$(MID$(text$, position1, position2 - position1)))
-    nextParameter$ = thisParameter$ 'removeQuotation$(thisParameter$, "'")
-    position1 = position2 + 1
-END FUNCTION
-
-FUNCTION removeQuotation$ (__text$, symbol$1)
-    DIM text$
-    text$ = __text$
-    IF LEFT$(text$, 1) = symbol$1 THEN text$ = MID$(text$, 2)
-    IF RIGHT$(text$, 1) = symbol$1 THEN text$ = LEFT$(text$, LEN(text$) - 1)
-    removeQuotation$ = text$
-END FUNCTION
-
 '------------------------------------------------------------------------------
 SUB QBSQL_Initialize
     SHARED IniDisableAutoCommit
@@ -778,6 +719,388 @@ FUNCTION toFile$ (__this$)
 END FUNCTION
 
 '------------------------------------------------------------------------------
+'SQL-like commands
+
+FUNCTION QBSQL_Execute%% (text$)
+    'Runs one SQL-like command, such as SELECT name FROM Customers WHERE id=1.
+    'Type HELP at the prompt (or see README.md) for the full list.
+    SHARED IniCurrentFile$
+    DIM cmd$, u$, arg$, table$, columns$, values$, where$, set$, option$
+    DIM f AS LONG, w AS LONG, s AS LONG, v AS LONG, p AS LONG, success AS _BYTE
+
+    cmd$ = trimmed$(text$)
+    DO WHILE RIGHT$(cmd$, 1) = ";"
+        cmd$ = trimmed$(LEFT$(cmd$, LEN(cmd$) - 1))
+    LOOP
+    IF cmd$ = "" THEN QBSQL_Execute%% = -1: EXIT FUNCTION
+    u$ = UCASE$(cmd$)
+
+    SELECT CASE -1
+        CASE startsWith(u$, "SELECT")
+            f = findKeyword(cmd$, "FROM", 1)
+            IF f = 0 THEN syntaxError "SELECT columns FROM table [WHERE conditions]": EXIT FUNCTION
+            columns$ = trimmed$(MID$(cmd$, 7, f - 7))
+            w = findKeyword(cmd$, "WHERE", f)
+            table$ = between$(cmd$, f + 4, w)
+            IF w THEN IF NOT whereClause(MID$(cmd$, w + 5), where$) THEN EXIT FUNCTION
+            QBSQL_Execute%% = selectFrom(table$, columns$, where$)
+
+        CASE startsWith(u$, "INSERT INTO")
+            v = findKeyword(cmd$, "VALUES", 1)
+            IF v = 0 THEN syntaxError "INSERT INTO table [(columns)] VALUES (values)[, (values)...]": EXIT FUNCTION
+            arg$ = between$(cmd$, 12, v)
+            p = INSTR(arg$, "(")
+            IF p THEN
+                table$ = trimmed$(LEFT$(arg$, p - 1))
+                columns$ = trimmed$(MID$(arg$, p + 1))
+                IF RIGHT$(columns$, 1) <> ")" THEN syntaxError "INSERT INTO table (column, column) VALUES (...)": EXIT FUNCTION
+                columns$ = LEFT$(columns$, LEN(columns$) - 1)
+            ELSE
+                table$ = arg$
+            END IF
+            IF NOT valueTuples(MID$(cmd$, v + 6), values$) THEN EXIT FUNCTION
+            QBSQL_Execute%% = insertInto(nameOf$(table$), columns$, values$)
+
+        CASE startsWith(u$, "UPDATE")
+            s = findKeyword(cmd$, "SET", 1)
+            IF s = 0 THEN syntaxError "UPDATE table SET column=value[, ...] [WHERE conditions]": EXIT FUNCTION
+            table$ = between$(cmd$, 7, s)
+            w = findKeyword(cmd$, "WHERE", s)
+            set$ = escapeQuoted$(between$(cmd$, s + 3, w))
+            IF w THEN IF NOT whereClause(MID$(cmd$, w + 5), where$) THEN EXIT FUNCTION
+            QBSQL_Execute%% = update(nameOf$(table$), set$, where$)
+
+        CASE startsWith(u$, "DELETE FROM")
+            w = findKeyword(cmd$, "WHERE", 1)
+            table$ = between$(cmd$, 12, w)
+            IF w THEN IF NOT whereClause(MID$(cmd$, w + 5), where$) THEN EXIT FUNCTION
+            QBSQL_Execute%% = deleteFrom(nameOf$(table$), where$)
+
+        CASE startsWith(u$, "CREATE TABLE")
+            arg$ = trimmed$(MID$(cmd$, 13))
+            IF startsWith(UCASE$(arg$), "IF NOT EXISTS") THEN
+                arg$ = trimmed$(MID$(arg$, 14))
+                option$ = "IF NOT EXISTS"
+            END IF
+            p = INSTR(arg$, "(")
+            IF p = 0 OR RIGHT$(arg$, 1) <> ")" THEN syntaxError "CREATE TABLE [IF NOT EXISTS] table (column type, ...)": EXIT FUNCTION
+            table$ = nameOf$(LEFT$(arg$, p - 1))
+            IF option$ <> "" AND tableExists(table$, values$) THEN
+                IF QBSQL_verbose THEN PRINT "Table '" + table$ + "' already exists."
+                QBSQL_Execute%% = -1
+                EXIT FUNCTION
+            END IF
+            QBSQL_Execute%% = createTable(table$, columnDefinitions$(MID$(arg$, p + 1, LEN(arg$) - p - 1)))
+
+        CASE startsWith(u$, "CREATE DATABASE")
+            arg$ = trimmed$(MID$(cmd$, 16))
+            success = splitIfNotExists(arg$)
+            IF success THEN option$ = "IF NOT EXISTS"
+            IF arg$ = "" THEN syntaxError "CREATE DATABASE [IF NOT EXISTS] name": EXIT FUNCTION
+            IF option$ <> "" THEN
+                IF IniCurrentFile$ = toFile(nameOf$(arg$)) THEN
+                    'already open
+                    IF QBSQL_verbose THEN PRINT "Database already exists."
+                    QBSQL_Execute%% = -1
+                    EXIT FUNCTION
+                ELSEIF _FILEEXISTS(toFile(nameOf$(arg$))) THEN
+                    'already there: open it, as USE would
+                    IF QBSQL_verbose THEN PRINT "Database already exists."
+                    QBSQL_Execute%% = loadDatabase(nameOf$(arg$), values$)
+                    EXIT FUNCTION
+                END IF
+            END IF
+            QBSQL_Execute%% = createDatabase(nameOf$(arg$), option$)
+
+        CASE startsWith(u$, "USE"), startsWith(u$, "LOAD")
+            arg$ = nameOf$(MID$(cmd$, INSTR(cmd$, " ") + 1))
+            IF INSTR(cmd$, " ") = 0 OR arg$ = "" THEN syntaxError "USE database": EXIT FUNCTION
+            success = loadDatabase(arg$, values$)
+            IF success THEN
+                IF QBSQL_verbose THEN PRINT VAL(values$); "tables."
+            ELSE
+                IF QBSQL_verbose THEN PRINT "Database '" + arg$ + "' not found."
+            END IF
+            QBSQL_Execute%% = success
+
+        CASE startsWith(u$, "DROP DATABASE")
+            arg$ = nameOf$(MID$(cmd$, 14))
+            IF arg$ = "" THEN syntaxError "DROP DATABASE name": EXIT FUNCTION
+            QBSQL_Execute%% = dropDatabase(arg$, "")
+
+        CASE startsWith(u$, "DROP TABLE")
+            QBSQL_Execute%% = dropTable(nameOf$(MID$(cmd$, 11)))
+
+        CASE startsWith(u$, "TRUNCATE")
+            arg$ = trimmed$(MID$(cmd$, 9))
+            IF startsWith(UCASE$(arg$), "TABLE") THEN arg$ = MID$(arg$, 6)
+            QBSQL_Execute%% = truncateTable(nameOf$(arg$))
+
+        CASE startsWith(u$, "BACKUP")
+            arg$ = trimmed$(MID$(cmd$, 7))
+            IF startsWith(UCASE$(arg$), "DATABASE") THEN arg$ = MID$(arg$, 9)
+            p = findKeyword(arg$, "TO", 1)
+            IF p = 0 THEN syntaxError "BACKUP DATABASE name TO file": EXIT FUNCTION
+            QBSQL_Execute%% = backupDatabase(nameOf$(LEFT$(arg$, p - 1)), nameOf$(MID$(arg$, p + 2)))
+
+        CASE u$ = "PACK"
+            QBSQL_Execute%% = pack
+
+        CASE u$ = "COMMIT"
+            success = commit
+            IF QBSQL_verbose THEN
+                IF success THEN PRINT "Changes saved." ELSE PRINT "Nothing to commit; no database loaded."
+            END IF
+            QBSQL_Execute%% = success
+
+        CASE u$ = "TABLES", u$ = "SHOW TABLES"
+            QBSQL_Execute%% = showTables
+
+        CASE startsWith(u$, "DESCRIBE"), startsWith(u$, "DESC")
+            QBSQL_Execute%% = describeTable(nameOf$(MID$(cmd$, INSTR(cmd$ + " ", " ") + 1)))
+
+        CASE u$ = "HELP", u$ = "?"
+            showHelp
+            QBSQL_Execute%% = -1
+
+        CASE ELSE
+            IF QBSQL_verbose THEN PRINT "Unknown command. Type HELP for a list of commands."
+    END SELECT
+END FUNCTION
+
+SUB showHelp
+    PRINT "Databases:  CREATE DATABASE [IF NOT EXISTS] name   USE name   DROP DATABASE name"
+    PRINT "            BACKUP DATABASE name TO file   COMMIT   PACK (purge deleted rows)"
+    PRINT "Tables:     CREATE TABLE [IF NOT EXISTS] t (id INT PRIMARY KEY AUTOINCREMENT, name TEXT(30))"
+    PRINT "            DROP TABLE t   TRUNCATE TABLE t   TABLES   DESCRIBE t"
+    PRINT "Rows:       SELECT * | col, col FROM t [WHERE cond [AND cond...]]"
+    PRINT "            INSERT INTO t [(col, col)] VALUES (v, v)[, (v, v)...]"
+    PRINT "            UPDATE t SET col = v[, col = v] [WHERE ...]   DELETE FROM t [WHERE ...]"
+    PRINT "Conditions: col = v, col <> v (text); col < v, col > v (numbers). Quote text: 'like this'."
+    PRINT "EXIT or QUIT saves and leaves."
+END SUB
+
+FUNCTION showTables%%
+    SHARED IniCurrentFile$
+    DIM i AS LONG, index$, name$, total AS LONG
+
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+
+    FOR i = 1 TO VAL(ReadSetting("", "database", "tableindex"))
+        name$ = ReadSetting("", "tables", LTRIM$(STR$(i)))
+        IF tableExists(name$, index$) THEN
+            IF index$ = LTRIM$(STR$(i)) THEN
+                total = total + 1
+                PRINT name$; " ("; LTRIM$(STR$(recordCount(name$))); " records)"
+            END IF
+        END IF
+    NEXT
+    IF total = 0 THEN PRINT "No tables."
+    showTables%% = -1
+END FUNCTION
+
+FUNCTION describeTable%% (this$)
+    SHARED IniCurrentFile$
+    DIM index$, thisTable$, i AS LONG, line$
+
+    IF IniCurrentFile$ = "" THEN
+        IF QBSQL_verbose THEN PRINT "No database loaded."
+        EXIT FUNCTION
+    END IF
+    IF tableExists(this$, index$) = 0 THEN
+        IF QBSQL_verbose THEN PRINT "Table '" + this$ + "' does not exist."
+        EXIT FUNCTION
+    END IF
+
+    thisTable$ = "table-" + index$
+    FOR i = 1 TO VAL(ReadSetting("", thisTable$, "columns"))
+        line$ = ReadSetting("", thisTable$, columnKey$(i, "name")) + " " + ReadSetting("", thisTable$, columnKey$(i, "type"))
+        IF VAL(ReadSetting("", thisTable$, "primarykey")) = i THEN line$ = line$ + " PRIMARY KEY"
+        IF isAutoincrement(thisTable$, i) THEN line$ = line$ + " AUTOINCREMENT"
+        PRINT line$
+    NEXT
+    describeTable%% = -1
+END FUNCTION
+
+SUB syntaxError (usage$)
+    IF QBSQL_verbose THEN PRINT "Syntax: " + usage$
+END SUB
+
+FUNCTION startsWith%% (text$, keyword$)
+    'True when text$ (already in upper case) starts with keyword$ as whole words
+    startsWith%% = (findKeyword(text$, keyword$, 1) = 1)
+END FUNCTION
+
+FUNCTION isWordChar%% (c$)
+    isWordChar%% = (INSTR("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_", c$) > 0 AND LEN(c$) = 1)
+END FUNCTION
+
+FUNCTION findKeyword& (text$, keyword$, start AS LONG)
+    'Position of keyword$ in text$ as a whole word, ignoring case and anything
+    'inside single quotes; 0 if not found.
+    DIM u$, k$, p AS LONG, quote AS _BYTE
+    u$ = UCASE$(text$)
+    k$ = UCASE$(keyword$)
+    FOR p = 1 TO LEN(text$)
+        IF MID$(text$, p, 1) = "'" THEN
+            quote = NOT quote
+        ELSEIF quote = 0 AND p >= start THEN
+            IF MID$(u$, p, LEN(k$)) = k$ THEN
+                IF NOT isWordChar(MID$(text$, p - 1 - (p = 1), 1 + (p = 1))) THEN
+                    IF NOT isWordChar(MID$(text$, p + LEN(k$), 1)) THEN
+                        findKeyword& = p
+                        EXIT FUNCTION
+                    END IF
+                END IF
+            END IF
+        END IF
+    NEXT
+END FUNCTION
+
+FUNCTION between$ (text$, start AS LONG, finish AS LONG)
+    'Trimmed text from start$ up to (not including) finish; finish = 0 means to the end
+    IF finish = 0 THEN between$ = trimmed$(MID$(text$, start)) ELSE between$ = trimmed$(MID$(text$, start, finish - start))
+END FUNCTION
+
+FUNCTION nameOf$ (text$)
+    'A database, table or file name, without surrounding quotes
+    nameOf$ = valueOf$(text$)
+END FUNCTION
+
+FUNCTION splitIfNotExists%% (text$)
+    'Removes IF NOT EXISTS from the start or end of text$ and reports whether it was there
+    DIM u$
+    text$ = trimmed$(text$)
+    u$ = UCASE$(text$)
+    IF startsWith(u$, "IF NOT EXISTS") THEN
+        text$ = trimmed$(MID$(text$, 14))
+        splitIfNotExists%% = -1
+    ELSEIF RIGHT$(u$, 14) = " IF NOT EXISTS" THEN
+        text$ = trimmed$(LEFT$(text$, LEN(text$) - 14))
+        splitIfNotExists%% = -1
+    END IF
+END FUNCTION
+
+FUNCTION escapeQuoted$ (text$)
+    'Escapes , and ; inside single quotes, so the library doesn't split values there
+    DIM p AS LONG, c$, quote AS _BYTE, result$
+    FOR p = 1 TO LEN(text$)
+        c$ = MID$(text$, p, 1)
+        IF c$ = "'" THEN quote = NOT quote
+        IF quote AND (c$ = "," OR c$ = ";") THEN result$ = result$ + "\"
+        result$ = result$ + c$
+    NEXT
+    escapeQuoted$ = result$
+END FUNCTION
+
+FUNCTION whereClause%% (text$, where$)
+    'Converts "a = 1 AND b <> 'x'" into the library's "a = 1,b <> 'x'"
+    DIM p AS LONG
+    where$ = escapeQuoted$(trimmed$(text$))
+    IF where$ = "" THEN syntaxError "WHERE condition [AND condition...]": EXIT FUNCTION
+    IF findKeyword(where$, "OR", 1) THEN
+        IF QBSQL_verbose THEN PRINT "OR is not supported in WHERE; only AND."
+        EXIT FUNCTION
+    END IF
+    DO
+        p = findKeyword(where$, "AND", 1)
+        IF p = 0 THEN EXIT DO
+        where$ = trimmed$(LEFT$(where$, p - 1)) + "," + trimmed$(MID$(where$, p + 3))
+    LOOP
+    whereClause%% = -1
+END FUNCTION
+
+FUNCTION valueTuples%% (text$, values$)
+    'Converts "(1, 'a'), (2, 'b')" into the library's "1, 'a';2, 'b'"
+    DIM p AS LONG, c$, depth AS LONG, quote AS _BYTE, record$
+
+    values$ = ""
+    IF INSTR(text$, "(") = 0 THEN
+        'a single record without brackets
+        values$ = escapeQuoted$(trimmed$(text$))
+        valueTuples%% = (values$ <> "")
+        IF values$ = "" THEN syntaxError "VALUES (value, value)[, (value, value)...]"
+        EXIT FUNCTION
+    END IF
+
+    FOR p = 1 TO LEN(text$)
+        c$ = MID$(text$, p, 1)
+        IF c$ = "'" THEN quote = NOT quote
+        IF quote THEN
+            record$ = record$ + c$
+        ELSEIF c$ = "(" THEN
+            depth = depth + 1
+            IF depth > 1 THEN record$ = record$ + c$
+        ELSEIF c$ = ")" THEN
+            depth = depth - 1
+            IF depth < 0 THEN EXIT FOR
+            IF depth = 0 THEN
+                IF LEN(values$) THEN values$ = values$ + ";"
+                values$ = values$ + escapeQuoted$(trimmed$(record$))
+                record$ = ""
+            ELSE
+                record$ = record$ + c$
+            END IF
+        ELSEIF depth > 0 THEN
+            record$ = record$ + c$
+        ELSEIF c$ <> "," AND c$ <> " " THEN
+            EXIT FOR 'text between records
+        END IF
+    NEXT
+
+    IF p <= LEN(text$) OR depth <> 0 OR quote OR values$ = "" THEN
+        syntaxError "VALUES (value, value)[, (value, value)...]"
+        EXIT FUNCTION
+    END IF
+    valueTuples%% = -1
+END FUNCTION
+
+FUNCTION columnDefinitions$ (text$)
+    'Converts SQL column definitions into the library's format:
+    '"id INTEGER PRIMARY KEY AUTOINCREMENT, name VARCHAR(30)" -> "id primary:autoincrement:int,name text(30)"
+    DIM list$, def$, word$, name$, type$, prefix$, result$, u$, b AS LONG
+
+    list$ = text$
+    DO
+        def$ = nextItem$(list$, ",") + " "
+        name$ = ""
+        type$ = ""
+        prefix$ = ""
+        DO
+            def$ = LTRIM$(def$)
+            IF def$ = "" THEN EXIT DO
+            word$ = LEFT$(def$, INSTR(def$, " ") - 1)
+            def$ = MID$(def$, LEN(word$) + 1)
+            u$ = UCASE$(word$)
+            IF name$ = "" THEN
+                name$ = word$
+            ELSEIF u$ = "PRIMARY" THEN
+                prefix$ = prefix$ + "primary:"
+            ELSEIF u$ = "KEY" THEN
+                'part of PRIMARY KEY
+            ELSEIF u$ = "AUTOINCREMENT" OR u$ = "AUTO_INCREMENT" THEN
+                prefix$ = prefix$ + "autoincrement:"
+            ELSE
+                b = INSTR(u$, "(")
+                IF b = 0 THEN b = LEN(u$) + 1
+                SELECT CASE LEFT$(u$, b - 1)
+                    CASE "INTEGER": word$ = "int" + MID$(word$, b)
+                    CASE "VARCHAR", "CHAR": word$ = "text" + MID$(word$, b)
+                    CASE "REAL", "DOUBLE": word$ = "float" + MID$(word$, b)
+                END SELECT
+                type$ = type$ + word$
+            END IF
+        LOOP
+        IF LEN(result$) THEN result$ = result$ + ","
+        result$ = result$ + LTRIM$(name$ + " " + prefix$ + type$)
+    LOOP WHILE LEN(list$)
+    columnDefinitions$ = result$
+END FUNCTION
+
+'------------------------------------------------------------------------------
 'Parsing helpers
 
 FUNCTION trimmed$ (text$)
@@ -813,11 +1136,11 @@ FUNCTION countItems& (__list$, separator$)
 END FUNCTION
 
 FUNCTION valueOf$ (raw$)
-    'Trims a value, removes its single quotes and unescapes \, and \;
+    'Trims a value, removes its single quotes and unescapes '', \, and \;
     DIM v$
     v$ = trimmed$(raw$)
     IF LEN(v$) >= 2 AND LEFT$(v$, 1) = "'" AND RIGHT$(v$, 1) = "'" THEN
-        v$ = MID$(v$, 2, LEN(v$) - 2)
+        v$ = Replace(MID$(v$, 2, LEN(v$) - 2), "''", "'", 0, 0) 'SQL writes ' as '' inside quotes
     END IF
     v$ = Replace(v$, "\,", ",", 0, 0)
     valueOf$ = Replace(v$, "\;", ";", 0, 0)

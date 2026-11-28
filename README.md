@@ -3,9 +3,9 @@
 A small database manager for [QB64](https://qb64.com), loosely modelled on SQL and built on top of the
 [INI-Manager](https://github.com/FellippeHeitor/INI-Manager) library. Each database is a single `.ini` file you can read and edit by hand.
 
-> **Status: unfinished prototype (2019).** The storage engine supports creating, selecting, inserting,
-> updating, deleting and purging data. The interactive command prompt only understands `LOAD` and
-> `EXIT`. Everything else is called from QB64 code. See [Known issues](#known-issues).
+> **Status: prototype.** Started in 2019. It supports creating, selecting, inserting, updating,
+> deleting and purging data, from QB64 code or from an SQL-like command prompt.
+> See [Known issues](#known-issues).
 
 ## Requirements
 
@@ -18,11 +18,50 @@ A small database manager for [QB64](https://qb64.com), loosely modelled on SQL a
   │   ├── ini.bi
   │   └── ini.bm
   └── QBSQL/
-      ├── QBSQL.bas     the interactive prompt
+      ├── QBSQL.bas     the command prompt
       ├── qbsql.bi      include at the top of your program
       ├── qbsql.bm      include at the end of your program
       └── tests/
   ```
+
+## Command prompt
+
+Compile `QBSQL.bas` and run it, optionally with a database name to open: `QBSQL shop`.
+
+```
+qbsql> CREATE DATABASE shop
+qbsql> CREATE TABLE Customers (id INT PRIMARY KEY AUTOINCREMENT, name TEXT(30), city TEXT, credit FLOAT)
+qbsql> INSERT INTO Customers (name, city, credit) VALUES ('Ann', 'Berlin', 12.5), ('Bob', 'Paris, FR', 3)
+qbsql> SELECT name, credit FROM Customers WHERE credit > 5 AND city <> 'Rome'
+name | credit
+-----+-------
+Ann  | 12.5
+ 1 records selected.
+qbsql> EXIT
+```
+
+| Command | |
+|---|---|
+| `CREATE DATABASE [IF NOT EXISTS] name` | Creates and opens a database. |
+| `USE name` (or `LOAD name`) | Opens a database. |
+| `DROP DATABASE name` | Deletes the database file. |
+| `BACKUP DATABASE name TO file` | Copies the database file. |
+| `CREATE TABLE [IF NOT EXISTS] t (col type [PRIMARY KEY] [AUTOINCREMENT], ...)` | Types: `INT`, `FLOAT`, `TEXT`, `TEXT(n)`. `INTEGER`, `VARCHAR(n)`, `CHAR(n)`, `REAL` and `DOUBLE` are converted to these. |
+| `DROP TABLE t`, `TRUNCATE TABLE t` | |
+| `TABLES` (or `SHOW TABLES`), `DESCRIBE t` | List tables, or the columns of one table. |
+| `SELECT * \| col, col FROM t [WHERE ...]` | |
+| `INSERT INTO t [(col, col)] VALUES (v, v)[, (v, v)...]` | |
+| `UPDATE t SET col = v[, col = v] [WHERE ...]` | |
+| `DELETE FROM t [WHERE ...]` | |
+| `PACK` | Permanently removes deleted rows and tables. |
+| `COMMIT` | Saves changes. The prompt saves after every change anyway. |
+| `HELP`, `EXIT` (or `QUIT`) | `EXIT` saves and leaves. |
+
+Keywords aren't case-sensitive, and a trailing `;` is ignored. `WHERE` conditions are joined with `AND`. Put text values in single quotes; inside them, commas, semicolons and keywords are taken literally, and `''` stands for a quote. Each command must fit on one line.
+
+You can also pipe a script in: `QBSQL < script.sql`. End the script with `EXIT`, or the prompt keeps waiting for input.
+
+Programs can run the same commands with `QBSQL_Execute("SELECT ...")`, which returns `-1` on success.
 
 ## Using QBSQL in your program
 
@@ -68,6 +107,7 @@ tests/run-tests.sh ~/git/QB64pe     # path to your QB64-PE folder
 
 This compiles `QBSQL.bas` and `tests/qbsql-tests.bas`, then runs the tests in `tests/_bin`.
 The tests leave a small example database there, `tests/_bin/sample.ini`, to show what the file looks like.
+They also run the compiled prompt with a short piped script.
 
 ## API
 
@@ -137,7 +177,7 @@ Value syntax:
 - Items are separated by `,`. Spaces around items, names and values are ignored. Put a value in single quotes to keep its spaces.
 - In `insertInto`, records are separated by `;`. Every record is checked before any is written.
 - Single quotes around a value are optional and are removed.
-- Write a comma inside a value as `\,` and a semicolon as `\;`.
+- Write a comma inside a value as `\,` and a semicolon as `\;`. Inside single quotes, `''` stands for one quote.
 - An empty `columns$` means "every non-autoincrement column, in schema order".
 - `insertInto` and `update` convert values to the column's type.
 
@@ -185,7 +225,7 @@ Table and row IDs are never reused. Deletes only set `state=deleted`. `pack` rem
 ## Known issues
 
 - **`SELECT` has no `ORDER BY`, `LIMIT`, joins or aggregates.**
-- **The command prompt is incomplete.** It handles `LOAD` and `EXIT` only.
+- **The command prompt reads one line per command.** No multi-line commands, history or line editing.
 - **`WHERE` is limited.** No `OR`, parentheses, `>=`, `<=` or `LIKE`. `=` and `<>` compare stored text, so `credit=4.90` doesn't match `4.9`.
 - **No rollback, locking or crash safety.** Each save rewrites the whole file.
 - **Performance.** Every read and write searches the whole INI text, so speed drops quickly past a few thousand rows.
