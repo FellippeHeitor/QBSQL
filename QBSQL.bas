@@ -928,7 +928,7 @@ END FUNCTION
 FUNCTION Replace$ (TempText$, SubString$, NewString$, CaseSensitive AS _BYTE, TotalReplacements AS LONG)
     DIM FindSubString AS LONG, Text$
 
-    IF LEN(TempText$) = 0 THEN EXIT SUB
+    IF LEN(TempText$) = 0 THEN EXIT FUNCTION
 
     Text$ = TempText$
     TotalReplacements = 0
